@@ -1,7 +1,7 @@
 """
 diagnose_angelone.py
 --------------------
-RUN THIS FIRST on a machine with your Angel One credentials in the environment (the same four ANGELONE_* variables the bot uses):
+RUN THIS FIRST on a machine with your Angel One credentials in the environment (the four MCX_ANGELONE_* variables - NOT the NSE bot's ANGELONE_* names):
 
     python diagnose_angelone.py              # all configured commodities
     python diagnose_angelone.py CRUDEOIL     # just one

@@ -15,8 +15,8 @@
 #   ./stop_bot.sh
 #
 # NOTE: run this from a terminal where your credentials are already set as
-# env vars (ANGELONE_API_KEY / ANGELONE_CLIENT_CODE / ANGELONE_PIN /
-# ANGELONE_TOTP_SECRET / TB_TELEGRAM_TOKEN / TB_TELEGRAM_CHAT_ID) - e.g. a
+# env vars (MCX_ANGELONE_API_KEY / MCX_ANGELONE_CLIENT_CODE / MCX_ANGELONE_PIN /
+# MCX_ANGELONE_TOTP_SECRET / MCX_TELEGRAM_TOKEN / MCX_TELEGRAM_CHAT_ID) - e.g. a
 # normal new Terminal window if you added them to ~/.zshrc. The background
 # process inherits whatever is exported in THIS shell at the moment you run
 # this script. Env vars work the same regardless of (base)/(venv) - only

@@ -10,7 +10,8 @@ first, and what to build next. Keep **one change per release** so results stay c
 | Mode | Paper trading only. The bot never places real orders. |
 | Source / hosting | Angel One SmartAPI on GitHub Actions, public repo. |
 | Universe | `CRUDEOIL, NATURALGAS, GOLD, SILVER`, plus `GOLDM, SILVERM, CRUDEOILM, NATGASMINI` when options exist (`INCLUDE_MINI_CONTRACTS`). |
-| Sessions | morning 09:00-14:35 (alerts to 13:50, square-off 14:30), evening 17:00-22:55 (alerts to 22:00, square-off 22:50). Nothing carried over. 14:35-17:00 and 22:55-23:30 skipped. |
+| Sessions | Three contiguous sessions: morning 09:00-14:55, afternoon 15:00-20:55, night 21:00-23:25 (23:50 in US DST). Alerts stop at 14:30 / 20:30 / 22:30. **No square-off**: open positions are saved to `state/positions.json` (journal-data branch) and carried to the next session; only a stop, targets, `/close` or option expiry closes them. |
+| Isolation from the NSE bot | **Hard requirement.** Separate repo, runners, concurrency group, branch, `MCX_*` secrets, Telegram bot and SmartAPI key; start-up guard refuses shared credentials; gentler API pacing. Unverifiable from code: whether two logins on one Angel One client interfere - run `check_session_isolation.py` on a weekend. |
 | Plan | Every commodity: 3 lots, 3 targets (+15 / +30 / +50%), stop -18%, stop to cost after T1, to T1 price after T2. |
 | Alerts | Score 70+ alert, 65-69.9 heads-up, 60-69.9 silent. Loss cap ₹4,000 and cost cap ₹35,000 per lot. |
 | Equity-derived rules | Stretched-RSI penalty and continuation bonus are **off** (one day of NSE stock data). "No alert against the day's move" (0.5%) is **on** but untested here. |
@@ -39,19 +40,21 @@ The journal stores each trade's premium path (~1/min). Replay other targets/stop
 crude and natural gas are likely to want different numbers than gold and silver.
 
 ### 4.2 Intraday signals - L
-Direction currently comes from the daily trend. Add 5/15-minute structure, VWAP and opening-range logic per session; the evening
+Direction currently comes from the daily trend. Add 5/15-minute structure, VWAP and opening-range logic per session; the night
 session in particular has a different character (US hours).
 
 ### 4.3 Event awareness - M
 Scheduled drivers: EIA crude and natural-gas storage (Wed / Thu), FOMC, US CPI/NFP, OPEC meetings. Option: a static event calendar that
 blocks or flags alerts around them; log the event in the journal so the lab can compare.
 
-### 4.4 Third session / full coverage - S
-Add an entry to `SESSIONS` to cover 14:35-17:00 or 22:55-23:30 (under 6 hours each; add its start time to `bot.yml`).
+### 4.4 Handover gaps and overnight risk - M
+Sessions hand over with a few minutes' gap, and MCX is shut 23:30-09:00 while positions are carried. Options: shorter login/preload at handover
+(pre-warm the next job), an overnight-gap statistic in the journal (entry-to-open slippage vs the stop), and a decision from data on whether
+night-session alerts should be allowed to carry overnight at all.
 
-### 4.5 DST handling - S
-MCX's non-agri close is 23:30 in winter and 23:55 during US daylight saving. Current sessions end at 22:55 so this is not needed yet;
-needed only if a late session is added.
+### 4.5 Expiry handling - S
+Options are closed on expiry day 20 minutes before the MCX close at the market price. Check with real data how the exchange settles
+(auto-exercise of in-the-money options) and whether the exit time should differ per commodity (expiry-day closing times vary).
 
 ### 4.6 Realistic fills and charges - M
 Use bid/ask depth from `getMarketData` instead of a flat 1% slippage; deduct brokerage and MCX option charges. (Same item as in the
@@ -67,6 +70,7 @@ Only after weeks of convincing paper results, with SEBI / exchange algo rules (s
 
 | When | Task |
 |---|---|
+| Always | `state/positions.json` on the journal-data branch holds the open positions - never delete it while trades are open. |
 | Every December | Refresh `market_holidays.json` from mcxindia.com (incl. one-session closures such as Diwali Muhurat). |
 | Monthly | Check the instrument master still resolves (new contract months, renamed mini contracts); check Actions minutes. |
 | If login fails | Re-check the six secrets; regenerate the Angel One API key / TOTP secret. |

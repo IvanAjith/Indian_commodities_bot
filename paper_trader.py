@@ -13,6 +13,7 @@ you can review win-rate/drawdown after a few weeks of paper trading.
 """
 
 import csv
+import json
 import os
 import datetime as dt
 import time
@@ -28,7 +29,7 @@ class Fill:
     option_type: str
     strike: float
     expiry: str
-    level: str          # "T1", "T2", "T3", "SL", "TIME", "MANUAL"
+    level: str          # "T1", "T2", "T3", "SL", "EXPIRY", "MANUAL" ("TIME" only from the legacy close_all)
     lots: int
     price: float
     pnl: float
@@ -81,6 +82,7 @@ class PaperPosition:
     t1_price: float = 0.0        # price seen when Target 1 was first reached (for the "sell all at T1" comparison)
     peak_price: float = 0.0      # highest premium seen while the trade was open (to show what was given back)
     t1_alerted: bool = False    # True once the "Target 1 reached" alert has been sent
+    last_price: float = 0.0     # latest premium seen (carried between sessions; used to settle a position whose contract has expired)
 
     def actual_pnl(self, price: float = None) -> float:
         """P&L of the plan actually followed: money booked so far + the open part at `price` (if known)."""
@@ -271,12 +273,105 @@ class PaperTradingAccount:
         self.open_positions.append(pos)
         return pos
 
+    # ---- expiry (the ONLY time-based exit: there is no square-off, positions carry between sessions) ----------------------
+    @staticmethod
+    def parse_expiry(expiry: str):
+        """Angel One '19DEC2026' or ISO '2026-12-19' -> date, else None."""
+        for fmt in ("%d%b%Y", "%Y-%m-%d"):
+            try:
+                return dt.datetime.strptime(str(expiry), fmt).date()
+            except ValueError:
+                continue
+        return None
+
+    @staticmethod
+    def expiry_exit_clock() -> str:
+        """The time on the expiry date from which a position is closed: EXPIRY_EXIT_MINUTES_BEFORE_CLOSE before the MCX close."""
+        close = dt.datetime.strptime(getattr(config, "MCX_CLOSE", "23:30"), "%H:%M")
+        mins = getattr(config, "EXPIRY_EXIT_MINUTES_BEFORE_CLOSE", 20)
+        return (close - dt.timedelta(minutes=mins)).strftime("%H:%M")
+
+    def is_expired(self, pos: PaperPosition, now: dt.datetime = None) -> bool:
+        """True once the contract is past its expiry date, or on the expiry date from expiry_exit_clock() onward."""
+        now = now or dt.datetime.now()
+        e = self.parse_expiry(pos.expiry)
+        if e is None:
+            return False
+        if now.date() > e:
+            return True
+        return now.date() == e and now.strftime("%H:%M") >= self.expiry_exit_clock()
+
+    def settle_expired_at_last_price(self) -> int:
+        """Close every position whose contract has expired (typically found when a new session restores yesterday's state) at its last
+        known price, level EXPIRY. Returns how many were closed."""
+        n = 0
+        for pos in self.open_positions + self.shadow_positions:
+            if pos.status == "CLOSED" or pos.lots_remaining <= 0 or not self.is_expired(pos):
+                continue
+            self._fill(pos, "EXPIRY", pos.lots_remaining, pos.last_price or pos.entry)
+            n += 1
+        return n
+
+    # ---- state carried between sessions --------------------------------------------------------------------------------
+    @staticmethod
+    def _pos_to_dict(pos: PaperPosition) -> dict:
+        d = asdict(pos)
+        d["booked_levels"] = sorted(pos.booked_levels)
+        return d
+
+    @staticmethod
+    def _pos_from_dict(d: dict) -> PaperPosition:
+        d = dict(d)
+        fills = [Fill(**f) for f in d.pop("fills", [])]
+        booked = set(d.pop("booked_levels", []))
+        valid = set(PaperPosition.__dataclass_fields__)
+        pos = PaperPosition(**{k: v for k, v in d.items() if k in valid})
+        pos.fills, pos.booked_levels = fills, booked
+        return pos
+
+    def save_state(self, path: str = None) -> int:
+        """Write every position that is still open or partial (alerted and silent) plus the paper capital, atomically. Returns the
+        number of positions saved. Closed positions are not carried: they are already in the CSV logs and the journal."""
+        path = path or config.STATE_FILE
+        live = [p for p in self.open_positions + self.shadow_positions if p.status != "CLOSED" and p.lots_remaining > 0]
+        payload = {"saved_at": dt.datetime.now().isoformat(timespec="seconds"), "capital": self.capital,
+                   "positions": [self._pos_to_dict(p) for p in live]}
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp, path)
+        return len(live)
+
+    def load_state(self, path: str = None) -> int:
+        """Restore positions saved by a previous session. Returns how many were restored (0 if there is no file or it is unreadable -
+        never fatal)."""
+        path = path or config.STATE_FILE
+        if not os.path.exists(path):
+            return 0
+        try:
+            with open(path) as fh:
+                payload = json.load(fh)
+            restored = [self._pos_from_dict(d) for d in payload.get("positions", [])]
+        except Exception as exc:
+            print(f"[paper] could not read {path} ({exc}) - starting with no carried positions")
+            return 0
+        known = {(p.symbol, p.option_type, p.strike, p.expiry, p.opened_at) for p in self.open_positions + self.shadow_positions}
+        n = 0
+        for p in restored:
+            if (p.symbol, p.option_type, p.strike, p.expiry, p.opened_at) in known:
+                continue
+            (self.shadow_positions if p.shadow else self.open_positions).append(p)
+            n += 1
+        if payload.get("capital"):
+            self.capital = float(payload["capital"])
+        return n
+
     def mark_to_market(self, symbol: str, option_type: str, strike: float, current_ltp: float):
         """Call this repeatedly (e.g. every 1-5 min during market hours) with
         fresh LTP for each open leg to book partial targets / stoploss / the
         end-of-day time exit."""
         now = dt.datetime.now()
-        force_exit = now.strftime("%H:%M") >= config.FORCE_EXIT_TIME
 
         for pos in self.open_positions + self.shadow_positions:
             if pos.status == "CLOSED" or pos.lots_remaining <= 0:
@@ -287,6 +382,7 @@ class PaperTradingAccount:
             if time.time() - pos.path_last_ts >= 60 and len(pos.path) < 450:
                 pos.path.append([now.strftime("%H:%M:%S"), round(float(current_ltp), 2)])
                 pos.path_last_ts = time.time()
+            pos.last_price = float(current_ltp)
             pos.peak_price = max(pos.peak_price, current_ltp)
             pos.trough_price = current_ltp if pos.trough_price <= 0 else min(pos.trough_price, current_ltp)
 
@@ -321,8 +417,9 @@ class PaperTradingAccount:
                         if level == "T2" and pos.n_targets >= 3 and config.TRAIL_SL_TO_T1_AFTER_T2:
                             pos.stoploss = max(pos.stoploss, pos.target1)   # trail the stop up to Target 1
 
-            if force_exit and pos.lots_remaining > 0 and not pos.held_over:
-                self._fill(pos, "TIME", pos.lots_remaining, current_ltp)
+            # No square-off: the only time-based exit is the option's expiry.
+            if pos.lots_remaining > 0 and self.is_expired(pos, now):
+                self._fill(pos, "EXPIRY", pos.lots_remaining, current_ltp)
 
     def manual_close(self, pos: PaperPosition, price: float):
         """Immediately closes a position at a user-supplied/observed price -
@@ -335,9 +432,8 @@ class PaperTradingAccount:
         self._fill(pos, "MANUAL", pos.lots_remaining, price)
 
     def close_all(self, ltp_lookup, level: str = "TIME"):
-        """Closes every still-open position at the latest known price.
-        ltp_lookup(position) -> price or None. Used when a run/session ends
-        so no paper position is left dangling. Returns the number closed."""
+        """Closes every still-open position at the latest known price (ltp_lookup(position) -> price or None). NOT used at the end of
+        a commodity session (positions are carried instead); kept for tests and manual tooling. Returns the number closed."""
         closed = 0
         for pos in self.open_positions + self.shadow_positions:
             if pos.status == "CLOSED" or pos.lots_remaining <= 0:

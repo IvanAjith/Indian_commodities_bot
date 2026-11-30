@@ -14,7 +14,7 @@ import datetime as dt
 import market_calendar as mc
 from telegram_notifier import send_telegram_message
 
-SESSION_TIMES = {"morning": "morning session 09:00-14:35", "evening": "evening session 17:00-22:55"}
+SESSION_TIMES = {"morning": "MCX morning session (09:00-17:00)", "evening": "MCX evening session (17:00-23:30)"}
 
 
 def build_message(today: dt.date, holidays: dict, source: str):
@@ -40,7 +40,7 @@ def build_message(today: dt.date, holidays: dict, source: str):
         f"{tomorrow:%A, %d %b %Y} - <b>{entry['reason']}</b>\n\n"
         f"Closed: {', '.join(SESSION_TIMES[s] for s in closed)}.\n"
         f"Open: {', '.join(SESSION_TIMES[s] for s in open_s)}. "
-        f"The bot checks live data and stands down by itself in a closed session.\n"
+        f"The bot checks live data and stands down by itself while MCX is closed; open positions stay saved for the next session.\n"
         f"<i>Source: {source}</i>"
     )
 

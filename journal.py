@@ -69,11 +69,11 @@ def _hhmm_minutes(hhmm: str) -> int:
 
 
 def session_of(row: dict) -> str:
-    """The MCX session a journal row belongs to: its stored 'session', else guessed from the entry clock (before 15:00 = morning)."""
+    """The MCX session a journal row belongs to: its stored 'session', else guessed from the entry clock."""
     s = row.get("session")
     if s in config.SESSIONS:
         return s
-    return "evening" if (row.get("entry_clock") or "") >= "15:00" else "morning"
+    return config.session_for_clock(row.get("entry_clock") or "09:00")
 
 
 def mins_since_open(row: dict):
@@ -170,8 +170,8 @@ def diagnose(f: dict, pos=None) -> dict:
             outcome, label = "COST_STOP", "back to cost after T1 (cost-to-cost stop)"
         else:
             outcome, label = "STOP_BEFORE_T1", "stoploss hit before any target"
-    elif f["exit_level"] == "TIME":
-        outcome, label = "SQUARE_OFF", "closed at the square-off time"
+    elif f["exit_level"] in ("TIME", "EXPIRY"):
+        outcome, label = "SQUARE_OFF", ("closed at the option's expiry" if f["exit_level"] == "EXPIRY" else "closed at the square-off time")
     elif f["exit_level"] == "MANUAL":
         outcome, label = "MANUAL", "closed manually"
     else:
@@ -265,7 +265,7 @@ def diagnose(f: dict, pos=None) -> dict:
     elif outcome == "ALL_TARGETS":
         reading.append("The move carried through every target.")
     elif outcome == "SQUARE_OFF":
-        reading.append("The trade neither hit its stop nor all targets and was closed at the square-off time.")
+        reading.append("The trade neither hit its stop nor all targets and was closed by time (the option's expiry - there is no daily square-off).")
 
     # ---- lesson and improvement
     if win:

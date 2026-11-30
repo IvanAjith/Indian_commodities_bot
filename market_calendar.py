@@ -6,7 +6,7 @@ the bot checks live data for that (see AngelOneDataProvider.traded_today), so a 
 trading day.
 
 MCX has no stable public holiday API, so the list is a file you maintain: market_holidays.json. MCX often closes only ONE of its two
-sessions (morning 09:00-17:00, evening 17:00-23:30), so an entry is either
+EXCHANGE sessions (morning 09:00-17:00, evening 17:00-23:30 - not the bot's three sessions), so an entry is either
 
     "2026-12-25": "Christmas"                                              # whole day closed
     "2026-08-15": {"reason": "Independence Day", "closed": ["morning"]}    # only the morning session closed (evening open)

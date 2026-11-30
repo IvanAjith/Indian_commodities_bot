@@ -19,8 +19,8 @@ jobs:
       contents: write
     env:
       TZ: Asia/Kolkata
-      TB_TELEGRAM_TOKEN: ${{ secrets.TB_TELEGRAM_TOKEN }}
-      TB_TELEGRAM_CHAT_ID: ${{ secrets.TB_TELEGRAM_CHAT_ID }}
+      MCX_TELEGRAM_TOKEN: ${{ secrets.MCX_TELEGRAM_TOKEN }}
+      MCX_TELEGRAM_CHAT_ID: ${{ secrets.MCX_TELEGRAM_CHAT_ID }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4

@@ -19,7 +19,7 @@ STATUS: written against Angel One's documented API and the NSE version that was 
 against a live MCX login. Run `python diagnose_angelone.py` first (it prints the real MCX instrument rows and quote fields) and
 fix any field name that differs before trusting a session.
 
-CREDENTIALS: read only from environment variables (ANGELONE_API_KEY / CLIENT_CODE / PIN / TOTP_SECRET), never from a file.
+CREDENTIALS: read only from environment variables (MCX_ANGELONE_API_KEY / _CLIENT_CODE / _PIN / _TOTP_SECRET - a separate SmartAPI app from the NSE bot), never from a file.
 """
 
 import os
@@ -47,8 +47,8 @@ EXCHANGE = "MCX"
 
 # SmartAPI's data endpoints rate-limit aggressively ("Access denied because of exceeding access rate" / "Too many requests",
 # errorcode AB1021) - same underlying problem, solved by throttling plus backoff.
-MIN_SECONDS_BETWEEN_CALLS = 1.0
-RATE_LIMIT_RETRY_DELAYS = [2.0, 5.0, 10.0]
+MIN_SECONDS_BETWEEN_CALLS = 1.5   # deliberately gentler than the NSE bot (1.0 s): this bot may share an Angel One account with it
+RATE_LIMIT_RETRY_DELAYS = [3.0, 8.0, 15.0]
 _RATE_LIMIT_MARKERS = ("exceeding access rate", "too many requests", "ab1021", "429")
 
 _last_call_at = [0.0]
@@ -56,8 +56,8 @@ _last_call_at = [0.0]
 # Diagnostics shown in the end-of-day summary
 STATS = {"calls": 0, "rate_limit_retries": 0}
 
-CANDLE_WORKERS = 2
-CANDLE_MIN_GAP = 0.6
+CANDLE_WORKERS = 1
+CANDLE_MIN_GAP = 1.0
 _candle_gate = threading.Lock()
 _last_candle_at = [0.0]
 
@@ -120,16 +120,16 @@ def _require_credentials() -> dict:
     def _clean(name):
         return (os.environ.get(name) or "").strip()
     creds = {
-        "api_key": _clean("ANGELONE_API_KEY"),
-        "client_code": _clean("ANGELONE_CLIENT_CODE"),
-        "pin": _clean("ANGELONE_PIN"),
-        "totp_secret": _clean("ANGELONE_TOTP_SECRET").replace(" ", ""),
+        "api_key": _clean("MCX_ANGELONE_API_KEY"),
+        "client_code": _clean("MCX_ANGELONE_CLIENT_CODE"),
+        "pin": _clean("MCX_ANGELONE_PIN"),
+        "totp_secret": _clean("MCX_ANGELONE_TOTP_SECRET").replace(" ", ""),
     }
     missing = [k for k, v in creds.items() if not v]
     if missing:
         raise RuntimeError(
             f"Missing Angel One credentials in environment: {missing}. "
-            f"Set ANGELONE_API_KEY / ANGELONE_CLIENT_CODE / ANGELONE_PIN / ANGELONE_TOTP_SECRET (see README)."
+            f"Set MCX_ANGELONE_API_KEY / MCX_ANGELONE_CLIENT_CODE / MCX_ANGELONE_PIN / MCX_ANGELONE_TOTP_SECRET (see README). This bot deliberately does NOT read the NSE bot's ANGELONE_* names."
         )
     return creds
 
