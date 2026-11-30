@@ -1,0 +1,5 @@
+{
+  "_help": "MCX holidays. 'YYYY-MM-DD': 'Reason' (whole day closed) or {'reason': '...', 'closed': ['morning'] or ['evening']}. Copy from mcxindia.com each December. Weekends need no entry.",
+  "_example_full": "2026-12-25 : Christmas",
+  "2026-12-25": "Christmas"
+}

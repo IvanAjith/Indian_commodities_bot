@@ -1,0 +1,135 @@
+name: MCX options signal bot
+
+# Runs the monitor loop for ONE MCX session per run, inside a GitHub-hosted runner. MCX trades about 09:00-23:30 IST, but GitHub stops a job
+# 6 hours after it starts, so the day is split into two sessions (see SESSIONS in config.py):
+#   morning  09:00 -> 14:35 IST  (new alerts until 13:50, square-off 14:30)
+#   evening  17:00 -> 22:55 IST  (new alerts until 22:00, square-off 22:50)
+# GitHub cron is UTC and best-effort (it can start runs late or skip them), so each session has a backup slot ten minutes later; an outside
+# timer (cron-job.org -> workflow_dispatch) is the more reliable trigger, see GITHUB_ACTIONS_DEPLOY.md. Only one session ever runs: the others
+# queue behind it and exit at once when their session end has already passed.
+on:
+  schedule:
+    - cron: "30 3 * * 1-5"      # 09:00 IST  morning session
+    - cron: "40 3 * * 1-5"      # 09:10 IST  morning backup
+    - cron: "30 11 * * 1-5"     # 17:00 IST  evening session
+    - cron: "40 11 * * 1-5"     # 17:10 IST  evening backup
+  workflow_dispatch:             # "Run workflow" button for manual tests
+    inputs:
+      session:
+        description: "Which MCX session: morning or evening (empty = decide from the clock: before 15:00 IST morning, else evening)"
+        default: ""
+      session_end:
+        description: "Test: end the session at this IST time (HH:MM) instead of the session's normal end"
+        default: ""
+      already_alerted:
+        description: "Restart helper: commodities that already alerted in this session, comma-separated (e.g. CRUDEOIL,GOLD). They stay quiet."
+        default: ""
+
+# Never let two sessions overlap (they would both answer Telegram commands).
+concurrency:
+  group: trading-bot
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # lets the run save the trade journal to the journal-data branch
+    timeout-minutes: ${{ fromJSON(vars.JOB_TIMEOUT_MIN || '360') }}
+    env:
+      TZ: Asia/Kolkata
+      TB_SCAN_INTERVAL: "10"
+      ANGELONE_API_KEY: ${{ secrets.ANGELONE_API_KEY }}
+      ANGELONE_CLIENT_CODE: ${{ secrets.ANGELONE_CLIENT_CODE }}
+      ANGELONE_PIN: ${{ secrets.ANGELONE_PIN }}
+      ANGELONE_TOTP_SECRET: ${{ secrets.ANGELONE_TOTP_SECRET }}
+      TB_TELEGRAM_TOKEN: ${{ secrets.TB_TELEGRAM_TOKEN }}
+      TB_TELEGRAM_CHAT_ID: ${{ secrets.TB_TELEGRAM_CHAT_ID }}
+      INPUT_SESSION: ${{ github.event.inputs.session || '' }}
+      INPUT_SESSION_END: ${{ github.event.inputs.session_end || '' }}
+      ALREADY_ALERTED: ${{ github.event.inputs.already_alerted || '' }}
+    steps:
+      - name: Decide the session and skip if its end time has already passed
+        id: guard
+        shell: bash
+        run: |
+          now=$(date +%H:%M)
+          sess="$INPUT_SESSION"
+          if [ -z "$sess" ]; then
+            if [[ "$now" < "15:00" ]]; then sess=morning; else sess=evening; fi
+          fi
+          case "$sess" in
+            morning) end="14:35" ;;
+            evening) end="22:55" ;;
+            *) echo "Unknown session '$sess' (use morning or evening)"; exit 1 ;;
+          esac
+          if [ -n "$INPUT_SESSION_END" ]; then end="$INPUT_SESSION_END"; fi
+          echo "session=$sess" >> "$GITHUB_OUTPUT"
+          echo "end=$end" >> "$GITHUB_OUTPUT"
+          if [[ "$now" < "$end" ]]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "Running the $sess session until $end IST (it is $now)."
+          else
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "It is $now IST, past the $sess session end $end - nothing to do."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.guard.outputs.go == 'true'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+        if: steps.guard.outputs.go == 'true'
+      - run: pip install -r requirements.txt
+        if: steps.guard.outputs.go == 'true'
+      - name: Run bot until session end
+        if: steps.guard.outputs.go == 'true'
+        shell: bash   # enables pipefail so a crash fails the job
+        run: python -u main.py --mode monitor --paper --broker angelone --strict --skip-if-closed --session "${{ steps.guard.outputs.session }}" --session-end "${{ steps.guard.outputs.end }}" --already-alerted "$ALREADY_ALERTED" 2>&1 | tee monitor.log
+      - name: Save logs and paper trades
+        if: always() && steps.guard.outputs.go == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-${{ steps.guard.outputs.session }}-${{ github.run_id }}
+          path: |
+            monitor.log
+            paper_trades.csv
+            trade_results.csv
+            journal/
+          if-no-files-found: ignore
+          retention-days: 90
+      - name: Save the trade journal to the journal-data branch
+        if: always() && steps.guard.outputs.go == 'true'
+        continue-on-error: true   # a journal problem must never fail the session's run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -d journal ]; then echo "No trades were closed - no journal to save."; exit 0; fi
+          git config --global user.name "trading-bot"
+          git config --global user.email "trading-bot@users.noreply.github.com"
+          rm -rf /tmp/jdata
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git clone --quiet --depth 1 --branch journal-data "$url" /tmp/jdata 2>/dev/null; then
+            echo "journal-data branch does not exist yet - creating it."
+            mkdir /tmp/jdata && cd /tmp/jdata
+            git init -q -b journal-data
+            git remote add origin "$url"
+            printf '# Trade journal\n\nWritten automatically by the bot (branch journal-data).\n' > README.md
+            git add -A && git commit -q -m "Start journal"
+            cd -
+          fi
+          python save_journal.py journal /tmp/jdata/journal
+          # Learning report (journal/lab/) + a short Telegram note; a problem here must never block the journal save
+          python rule_lab.py --journal-dir /tmp/jdata/journal --telegram || echo "rule lab failed (not fatal)"
+          cd /tmp/jdata
+          git add -A
+          git diff --cached --quiet && { echo "Nothing new to commit."; exit 0; }
+          git commit -q -m "Journal $(date +%F) ${{ steps.guard.outputs.session }} run ${GITHUB_RUN_ID}"
+          git push -q origin journal-data
+      - name: Tell me on Telegram if the run failed or was cancelled
+        if: (failure() || cancelled()) && steps.guard.outputs.go == 'true'
+        run: |
+          curl -s "https://api.telegram.org/bot${TB_TELEGRAM_TOKEN}/sendMessage" \
+            -d chat_id="${TB_TELEGRAM_CHAT_ID}" \
+            --data-urlencode text="❌ MCX bot ${{ steps.guard.outputs.session }} session FAILED or was CANCELLED. Check the Actions tab: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
