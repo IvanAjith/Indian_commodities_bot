@@ -148,7 +148,7 @@ analysis is in minutes after the commodity day starts (15:30) and before the day
 `indicators.py`, `levels.py` scoring · `strategy.py` · `paper_trader.py` · `telegram_notifier.py` (messages, `/com` routing) · `isolation.py`
 NSE-hours guard · `market_calendar.py`, `holiday_notice.py` · `journal.py`, `rule_lab.py`, `weekly_review.py`, `save_journal.py` ·
 `diagnose_angelone.py` · tests `test_mcx_provider.py`, `test_carry.py` · `.github/workflows/` (bot, holiday notice, weekly review) ·
-`FUTURE_PLAN.md`, `GITHUB_ACTIONS_DEPLOY.md`.
+`send_commands.py` + `send-commands.yml` (one-click pin-able command list), `FUTURE_PLAN.md`, `GITHUB_ACTIONS_DEPLOY.md`.
 
 ## Known limitations
 

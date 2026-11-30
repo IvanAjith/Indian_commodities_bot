@@ -1,0 +1,22 @@
+name: Send commands message
+
+# One-click: sends the commodity bot's command list to Telegram (tagged 🛢 MCX) so you can pin it. Sends nothing else, does not log in to
+# Angel One, and does not touch the NSE repo. Like everything here it stays out of the NSE bot's hours (weekdays 09:00-15:20 IST).
+on:
+  workflow_dispatch:
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: Asia/Kolkata
+      MCX_TELEGRAM_TOKEN: ${{ secrets.MCX_TELEGRAM_TOKEN }}
+      MCX_TELEGRAM_CHAT_ID: ${{ secrets.MCX_TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - run: python send_commands.py

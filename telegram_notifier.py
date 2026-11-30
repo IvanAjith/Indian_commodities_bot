@@ -402,6 +402,29 @@ def format_watchlist_message(result, leg=None) -> str:
     )
 
 
+def commands_help_text() -> str:
+    """The commodity bot's command list - used by /comhelp and by the pin-able 'send commands' message (one text, so they never drift)."""
+    p = getattr(config, "COMMAND_PREFIX", "com")
+    ses = config.SESSIONS
+    return (
+        "\U0001F4CB <b>Commodity (MCX) commands</b>\n"
+        f"The plain commands (/trades /pnl /status /summary /help /add /close /seen) belong to your <b>Indian-market bot</b>. "
+        f"Commodities use the same word with <b>{p}</b> in front:\n\n"
+        f"/{p}trades - open paper trades with live profit/loss\n"
+        f"/{p}pnl - profit and loss (booked + open)\n"
+        f"/{p}status - is the bot scanning right now\n"
+        f"/{p}summary - today's signals, exits and P&L\n"
+        f"/{p}help - this list\n"
+        f"/{p}add SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself, e.g. /{p}add CRUDEOILM 7750 CE 303.5\n"
+        f"/{p}close SYMBOL [price] - record a position as closed\n"
+        f"/{p}seen SYMBOL [SYMBOL ...] - mark commodities as already alerted\n"
+        f"(\"/{p} trades\" with a space works too)\n\n"
+        f"<b>When they answer:</b> only while a commodity session runs, weekdays {ses['evening']['open']}-{ses['evening']['end']} and "
+        f"{ses['night']['open']}-{ses['night']['end']} IST. New alerts until {config.day_last_cutoff()}; everything still open is "
+        f"squared off at {ses['night']['square_off']}. Commands older than {getattr(config, 'COMMAND_MAX_AGE_SECONDS', 300) // 60} minutes are ignored."
+    )
+
+
 def format_eod_check_message(pos, current_ltp: float) -> str:
     """Sent config.EOD_WARNING_MINUTES_BEFORE_CLOSE minutes before the square-off for any position still open."""
     expiry_short = _format_expiry_short(pos.expiry)

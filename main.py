@@ -27,7 +27,7 @@ from strategy import pick_reasoned_strike, build_trade_idea, _pick_strike, max_c
 from paper_trader import PaperTradingAccount
 from telegram_notifier import (
     notify_new_signals, send_telegram_message, format_exit_message, poll_status_requests,
-    format_watchlist_message, format_eod_check_message, format_handover_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
+    format_watchlist_message, commands_help_text, format_eod_check_message, format_handover_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
 )
 import backtest as bt
 import isolation
@@ -674,19 +674,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         )
 
     def _handle_help(_arg: str = "") -> str:
-        return (
-            "\U0001F4CB <b>Commodity (MCX) commands</b> - the plain forms (/trades, /pnl ...) belong to the Indian-market bot\n"
-            "/comhelp - this list\n"
-            "/comstatus - is the bot scanning right now\n"
-            "/comtrades - open paper trades with live P&L\n"
-            "/compnl - profit and loss (booked + open)\n"
-            "/comsummary - today's signals, exits and P&L\n"
-            "/comadd SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself\n"
-            "/comseen SYMBOL [SYMBOL ...] - mark commodities as already alerted\n"
-            "/comclose SYMBOL [price] - record a position as closed\n"
-            f"<i>I only answer while a commodity session is running ({config.SESSIONS['evening']['open']}-"
-            f"{config.SESSIONS['night']['end']} IST, weekdays). \"/com trades\" works as well as \"/comtrades\".</i>"
-        )
+        return commands_help_text()
 
     def _handle_trades(_arg: str = "") -> str:
         if not account:
