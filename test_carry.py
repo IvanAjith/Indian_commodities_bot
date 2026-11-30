@@ -204,6 +204,13 @@ class CommandTests(unittest.TestCase):
         for t in ("hello", "/commands", "/compare", "/comfoo", "", "/", "/com foo"):
             self.assertIsNone(tn.route_command(t, self.P), t)
 
+    def test_pinned_message_lists_both_markets(self):
+        text = tn.commands_help_text()
+        for cmd in ("/trades", "/pnl", "/status", "/summary", "/help", "/add ", "/close ", "/seen ",
+                    "/comtrades", "/compnl", "/comstatus", "/comsummary", "/comhelp", "/comadd ", "/comclose ", "/comseen "):
+            self.assertIn(cmd, text, cmd)
+        self.assertLess(len(text), 3900)                       # fits one Telegram message
+
     def test_messages_are_tagged(self):
         self.assertTrue(tn.tagged("hello").startswith(config.TELEGRAM_TAG))
         self.assertEqual(tn.tagged(tn.tagged("hello")), tn.tagged("hello"))     # never doubled

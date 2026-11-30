@@ -403,25 +403,36 @@ def format_watchlist_message(result, leg=None) -> str:
 
 
 def commands_help_text() -> str:
-    """The commodity bot's command list - used by /comhelp and by the pin-able 'send commands' message (one text, so they never drift)."""
+    """ALL commands in one pin-able message: the Indian-market bot's plain commands and the commodity bot's /com... ones. Used by /comhelp and
+    by the 'send commands' workflow (one text, so they never drift). The Indian-market list is static text describing the OTHER bot."""
     p = getattr(config, "COMMAND_PREFIX", "com")
     ses = config.SESSIONS
     return (
-        "\U0001F4CB <b>Commodity (MCX) commands</b>\n"
-        f"The plain commands (/trades /pnl /status /summary /help /add /close /seen) belong to your <b>Indian-market bot</b>. "
-        f"Commodities use the same word with <b>{p}</b> in front:\n\n"
+        "\U0001F4CC <b>All commands</b> - one bot, two markets: the plain word is the <b>Indian market</b>, the same word with "
+        f"<b>{p}</b> in front is <b>commodities</b>.\n\n"
+        "\U0001F1EE\U0001F1F3 <b>Indian market</b> (answered while its session runs, weekdays about 09:15-15:12 IST)\n"
+        "/trades - all paper trades today with live profit/loss\n"
+        "/pnl - profit and loss (booked + open), win rate\n"
+        "/status - is the bot scanning, last scan, signals sent\n"
+        "/summary - today's heads-ups, signals, exits and P&L\n"
+        "/help - the Indian-market command list\n"
+        "/add SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself, e.g. /add NIFTY 25800 CE 249.87\n"
+        "/close SYMBOL [price] - record a position as closed\n"
+        "/seen SYMBOL [SYMBOL ...] - mark stocks/indexes as already alerted today\n\n"
+        f"\U0001F6E2 <b>Commodities (MCX)</b> (answered while its session runs, weekdays {ses['evening']['open']}-{ses['evening']['end']} "
+        f"and {ses['night']['open']}-{ses['night']['end']} IST)\n"
         f"/{p}trades - open paper trades with live profit/loss\n"
         f"/{p}pnl - profit and loss (booked + open)\n"
         f"/{p}status - is the bot scanning right now\n"
         f"/{p}summary - today's signals, exits and P&L\n"
         f"/{p}help - this list\n"
-        f"/{p}add SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself, e.g. /{p}add CRUDEOILM 7750 CE 303.5\n"
+        f"/{p}add SYMBOL STRIKE CE|PE ENTRY [LOTS] - e.g. /{p}add CRUDEOILM 7750 CE 303.5\n"
         f"/{p}close SYMBOL [price] - record a position as closed\n"
         f"/{p}seen SYMBOL [SYMBOL ...] - mark commodities as already alerted\n"
         f"(\"/{p} trades\" with a space works too)\n\n"
-        f"<b>When they answer:</b> only while a commodity session runs, weekdays {ses['evening']['open']}-{ses['evening']['end']} and "
-        f"{ses['night']['open']}-{ses['night']['end']} IST. New alerts until {config.day_last_cutoff()}; everything still open is "
-        f"squared off at {ses['night']['square_off']}. Commands older than {getattr(config, 'COMMAND_MAX_AGE_SECONDS', 300) // 60} minutes are ignored."
+        f"<i>Each bot only answers while it is running. Commodity alerts stop at {config.day_last_cutoff()}; everything still open is "
+        f"squared off at {ses['night']['square_off']}. Commands older than {getattr(config, 'COMMAND_MAX_AGE_SECONDS', 300) // 60} "
+        f"minutes are ignored.</i>"
     )
 
 
