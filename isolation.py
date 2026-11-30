@@ -1,33 +1,32 @@
 """
 isolation.py
 ------------
-This bot must NEVER disturb the separate NSE trading bot. The two share nothing by design:
+This bot shares three things with the NSE trading bot on purpose: the Angel One API key, the Angel One login and the Telegram bot/chat.
+That is safe ONLY because the two never run at the same time, so the rule is enforced in code, not just by the schedule:
 
-  * its own repository, workflows, runners, concurrency group and journal branch;
-  * its own secret names, all prefixed MCX_ (MCX_ANGELONE_*, MCX_TELEGRAM_*) - it never reads the NSE bot's ANGELONE_* / TB_* names;
-  * its own Telegram bot (two programs polling one bot token steal each other's messages and commands);
-  * its own Angel One SmartAPI app/key (rate limits are counted per key).
+    on weekdays this bot refuses to log in, scan or send anything between NSE_QUIET_WINDOW (09:00-15:20 IST) - the NSE bot's hours.
 
-assert_isolated() refuses to start if the MCX credentials are identical to the NSE bot's names being present with the same value
-(which happens when someone reuses a secret by mistake, or runs both bots from one shell). It cannot see GitHub secrets of another
-repository - it only protects a machine where both sets of variables exist.
+What is kept apart regardless: the repository, workflows, runners, concurrency group, journal branch and secrets (copies, named MCX_*).
+The NSE repo is never read or written.
 """
 
-import os
+import datetime as dt
+
+import config
 
 
-def _same(a: str, b: str) -> bool:
-    a, b = (os.environ.get(a) or "").strip(), (os.environ.get(b) or "").strip()
-    return bool(a) and a == b
+def in_nse_hours(now: dt.datetime = None) -> bool:
+    """True on a weekday between config.NSE_QUIET_WINDOW[0] and [1] (IST wall-clock)."""
+    now = now or dt.datetime.now()
+    if now.weekday() >= 5:
+        return False
+    lo, hi = config.NSE_QUIET_WINDOW
+    return lo <= now.strftime("%H:%M") < hi
 
 
-def assert_isolated():
-    problems = []
-    if _same("MCX_TELEGRAM_TOKEN", "TB_TELEGRAM_TOKEN"):
-        problems.append("MCX_TELEGRAM_TOKEN is the same Telegram bot token as the NSE bot's TB_TELEGRAM_TOKEN - create a separate "
-                        "bot with @BotFather (two programs polling one bot steal each other's messages)")
-    if _same("MCX_ANGELONE_API_KEY", "ANGELONE_API_KEY"):
-        problems.append("MCX_ANGELONE_API_KEY is the same SmartAPI key as the NSE bot's ANGELONE_API_KEY - create a second app at "
-                        "smartapi.angelone.in so the two bots do not share a rate limit")
-    if problems:
-        raise RuntimeError("Refusing to start so the NSE bot is not disturbed: " + "; ".join(problems) + ".")
+def refuse_during_nse_hours(what: str = "the MCX bot") -> None:
+    """Exit quietly (status 0, no Telegram message, no Angel One login) if it is currently the NSE bot's time."""
+    if in_nse_hours():
+        lo, hi = config.NSE_QUIET_WINDOW
+        raise SystemExit(f"[isolation] It is inside the NSE bot's hours ({lo}-{hi} IST, weekdays): {what} will not log in or send "
+                         f"anything now, so the NSE bot is never disturbed. Try again after {hi}.")

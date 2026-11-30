@@ -42,7 +42,7 @@ RISK_FACTORS = {
     "no_oi": ("no open-interest confirmation", "Prefer signals where OI buildup agrees with the direction."),
     "against_market": ("it went against the benchmark trend", "Skip signals that oppose the NIFTY trend of the day."),
     "chased": ("the stock had already made a big move today", "Avoid entries after a large same-direction move; wait for a pullback."),
-    "opening": ("entered in the volatile first half hour", "Consider waiting about 30 minutes after the session opens before taking signals."),
+    "opening": ("entered in the volatile first half hour", "Consider waiting about 30 minutes after the commodity day starts before taking signals."),
     "late_entry": ("entered late in the day with little time left", "Stop new entries about 50 minutes before the last-alert time."),
     "near_threshold": ("the score only just passed the threshold", "Consider a higher minimum score."),
     "quick_stop": ("the stop was hit within minutes of entry", "Entry may have been at a spike; look at waiting for confirmation."),
@@ -77,19 +77,19 @@ def session_of(row: dict) -> str:
 
 
 def mins_since_open(row: dict):
-    """Minutes between the session's open and the row's entry (None if the clock is missing)."""
+    """Minutes between the START OF THE COMMODITY DAY (the first session's open, 15:30) and the row's entry (None if no clock)."""
     clock = row.get("entry_clock")
     if not clock:
         return None
-    return _hhmm_minutes(clock) - _hhmm_minutes(config.SESSIONS[session_of(row)]["open"])
+    return _hhmm_minutes(clock) - _hhmm_minutes(config.day_open())
 
 
 def mins_to_cutoff(row: dict):
-    """Minutes from the row's entry to its session's last-alert time (negative = entered after the cutoff)."""
+    """Minutes from the row's entry to the day's LAST new-alert time (21:45); negative = entered after it."""
     clock = row.get("entry_clock")
     if not clock:
         return None
-    return _hhmm_minutes(config.SESSIONS[session_of(row)]["no_alerts_after"]) - _hhmm_minutes(clock)
+    return _hhmm_minutes(config.day_last_cutoff()) - _hhmm_minutes(clock)
 
 
 def _parse(ts):
@@ -223,9 +223,9 @@ def diagnose(f: dict, pos=None) -> dict:
     clock = f.get("entry_clock") or ""
     since_open, to_cutoff = mins_since_open(f), mins_to_cutoff(f)
     if clock and since_open is not None and since_open < OPENING_MINUTES:
-        risks.append(("opening", f"entered at {clock}, in the volatile first half hour of the {session_of(f)} session"))
+        risks.append(("opening", f"entered at {clock}, in the first half hour after the commodity day started"))
     if clock and to_cutoff is not None and to_cutoff <= LATE_MINUTES_BEFORE_CUTOFF:
-        risks.append(("late_entry", f"entered at {clock}, late in the {session_of(f)} session"))
+        risks.append(("late_entry", f"entered at {clock}, near the last new-alert time of the day"))
     thr = getattr(config, "ALERT_SCORE", 75)
     if f.get("score") is not None and f["score"] < thr + NEAR_THRESHOLD_MARGIN and not f["manual"]:
         risks.append(("near_threshold", f"score {f['score']:.0f}, close to or below the {thr:.0f} alert threshold"))
@@ -265,7 +265,7 @@ def diagnose(f: dict, pos=None) -> dict:
     elif outcome == "ALL_TARGETS":
         reading.append("The move carried through every target.")
     elif outcome == "SQUARE_OFF":
-        reading.append("The trade neither hit its stop nor all targets and was closed by time (the option's expiry - there is no daily square-off).")
+        reading.append("The trade neither hit its stop nor all targets and was closed by time (the 23:15 square-off or the option's expiry).")
 
     # ---- lesson and improvement
     if win:

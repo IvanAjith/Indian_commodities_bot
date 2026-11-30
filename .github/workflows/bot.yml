@@ -1,25 +1,23 @@
 name: MCX options signal bot
 
-# FULLY SEPARATE from the NSE trading bot: its own repository, its own runners, its own concurrency group, its own journal branch, and its
-# own MCX_* secrets (separate Telegram bot and separate Angel One SmartAPI key). Nothing here reads or writes anything of the NSE bot.
+# SEPARATE REPO from the NSE trading bot (own runners, concurrency group, journal branch; secrets are copies named MCX_*). It shares the Angel
+# One key and the Telegram bot with the NSE bot, which is safe only because it NEVER runs in the NSE bot's hours: on weekdays it refuses
+# to start between 09:00 and 15:20 IST (config.NSE_QUIET_WINDOW), both here and again inside main.py.
 #
-# MCX runs about 09:00-23:30 IST and positions are NOT squared off. GitHub stops a job after 6 hours, so the day is three CONTIGUOUS
-# sessions (see SESSIONS in config.py): morning 09:00-14:55, afternoon 15:00-20:55, night 21:00-23:25 (23:50 in US daylight saving).
-# Each session saves its open positions to state/positions.json on this repo's journal-data branch; the next one restores them.
-# Sessions queue one behind the other (concurrency group below), so a handover never overlaps.
+# The commodity day, positions squared off by 23:15, is two jobs because GitHub stops a job after 6 hours:
+#   evening 15:30-21:25   (hands its open trades to the night job through state/positions.json on THIS repo's journal-data branch)
+#   night   21:30-23:25   (last new alert 21:45; square-off 23:15; final summary)
 # GitHub cron is UTC and best-effort, so every session also has a backup slot ten minutes later.
 on:
   schedule:
-    - cron: "30 3 * * 1-5"      # 09:00 IST  morning
-    - cron: "40 3 * * 1-5"      # 09:10 IST  morning backup
-    - cron: "30 9 * * 1-5"      # 15:00 IST  afternoon
-    - cron: "40 9 * * 1-5"      # 15:10 IST  afternoon backup
-    - cron: "30 15 * * 1-5"     # 21:00 IST  night
-    - cron: "40 15 * * 1-5"     # 21:10 IST  night backup
+    - cron: "0 10 * * 1-5"      # 15:30 IST  evening
+    - cron: "10 10 * * 1-5"     # 15:40 IST  evening backup
+    - cron: "0 16 * * 1-5"      # 21:30 IST  night
+    - cron: "10 16 * * 1-5"     # 21:40 IST  night backup
   workflow_dispatch:
     inputs:
       session:
-        description: "morning, afternoon or night (empty = decide from the clock)"
+        description: "evening or night (empty = decide from the clock)"
         default: ""
       session_end:
         description: "Test: end the session at this IST time (HH:MM) instead of its normal end"
@@ -36,7 +34,7 @@ jobs:
   run-bot:
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # lets the run save the journal and carried positions to this repo's journal-data branch
+      contents: write   # lets the run save the journal and the evening-to-night hand-over to this repo's journal-data branch
     timeout-minutes: ${{ fromJSON(vars.JOB_TIMEOUT_MIN || '360') }}
     env:
       TZ: Asia/Kolkata
@@ -57,6 +55,13 @@ jobs:
         shell: bash
         run: |
           now=$(date +%H:%M)
+          if python3 -c "import isolation, sys; sys.exit(0 if isolation.in_nse_hours() else 1)"; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "session=none" >> "$GITHUB_OUTPUT"
+            echo "end=00:00" >> "$GITHUB_OUTPUT"
+            echo "It is $now IST - inside the NSE bot's hours (weekdays 09:00-15:20). The commodity bot stays out of the way."
+            exit 0
+          fi
           sess=$(python3 - <<PY
           import os, config
           s = os.environ.get("INPUT_SESSION") or config.session_for_clock("$now")
@@ -83,7 +88,7 @@ jobs:
         if: steps.guard.outputs.go == 'true'
       - run: pip install -r requirements.txt
         if: steps.guard.outputs.go == 'true'
-      - name: Restore carried positions from the previous session
+      - name: Restore the hand-over from the evening session
         if: steps.guard.outputs.go == 'true'
         shell: bash
         env:
@@ -93,9 +98,9 @@ jobs:
           if git clone --quiet --depth 1 --branch journal-data "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /tmp/jdata 2>/dev/null \
              && [ -f /tmp/jdata/state/positions.json ]; then
             mkdir -p state && cp /tmp/jdata/state/positions.json state/positions.json
-            echo "Restored carried positions: $(python3 -c "import json; print(len(json.load(open('state/positions.json'))['positions']))")"
+            echo "Restored handed-over positions: $(python3 -c "import json; print(len(json.load(open('state/positions.json'))['positions']))")"
           else
-            echo "No carried positions (first session, or nothing was open)."
+            echo "No positions to pick up (first session, or nothing was open)."
           fi
       - name: Run bot until session end
         if: steps.guard.outputs.go == 'true'
@@ -114,13 +119,13 @@ jobs:
             state/
           if-no-files-found: ignore
           retention-days: 90
-      - name: Save carried positions and the journal to the journal-data branch
+      - name: Save the hand-over and the journal to the journal-data branch
         if: always() && steps.guard.outputs.go == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Carried positions are essential (losing them would silently drop open trades), so this step is NOT allowed to fail quietly.
+          # The hand-over is essential (losing them would silently drop open trades), so this step is NOT allowed to fail quietly.
           git config --global user.name "mcx-bot"
           git config --global user.email "mcx-bot@users.noreply.github.com"
           url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -152,4 +157,4 @@ jobs:
         run: |
           curl -s "https://api.telegram.org/bot${MCX_TELEGRAM_TOKEN}/sendMessage" \
             -d chat_id="${MCX_TELEGRAM_CHAT_ID}" \
-            --data-urlencode text="❌ MCX bot ${{ steps.guard.outputs.session }} session FAILED or was CANCELLED. Open positions are saved on the journal-data branch if the bot reached its save. Check the Actions tab: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+            --data-urlencode text="❌ MCX bot ${{ steps.guard.outputs.session }} session FAILED or was CANCELLED. Open trades are saved on the journal-data branch if the bot reached its save. Check the Actions tab: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null

@@ -135,7 +135,7 @@ CANDIDATES = [
      "gate": lambda r: (not is_stock(r)) or (r.get("trend_daily") or {}).get("ema_gap_pct") is None or
                        (((r["trend_daily"]["ema_gap_pct"] if r.get("option_type") == "CE" else -r["trend_daily"]["ema_gap_pct"])) >= 1.0)},
     {"name": "continuation_late_day", "proposed": "2026-11-27",
-     "desc": "a continuation bonus (+8) counts only once the session's direction is established (entry 2 hours or more after the session opens); the live rules apply none",
+     "desc": "a continuation bonus (+8) counts only once the session's direction is established (entry 2 hours or more after the commodity day starts); the live rules apply none",
      "delta": lambda r: (8.0 if (not stretched(r) and moved_pct(r) >= 2.0 and oi_aligned(r) and (jr.mins_since_open(r) or 0) >= 120) else 0.0),
      "gate": lambda r: True},
     {"name": "room_to_level_1pct", "proposed": "2026-11-27",
@@ -159,7 +159,7 @@ CANDIDATES = [
      "gate": lambda r: (not (r.get("intraday") or {}).get("ema_up_15m") is not None) or
                        (bool(r["intraday"]["ema_up_15m"]) == (r.get("option_type") == "CE"))},
     {"name": "window_skip_edges", "proposed": "2026-11-30",
-     "desc": "alerts only from 30 minutes after a session opens until 30 minutes before its last-alert time (skip the opening half hour and the last stretch)",
+     "desc": "alerts only from 30 minutes after the commodity day starts until 30 minutes before the day's last-alert time (skip the opening half hour and the last stretch)",
      "delta": lambda r: 0.0,
      "gate": lambda r: (jr.mins_since_open(r) is not None) and jr.mins_since_open(r) >= 30 and jr.mins_to_cutoff(r) >= 30},
 ]
@@ -306,7 +306,7 @@ def winners_vs_losers(rows):
         return ["- No trade reached Target 1 today."]
     feats = [("move 2%+ in the trade's direction", lambda r: moved_pct(r) >= 2.0),
              ("open interest agrees", oi_aligned), ("open interest against", oi_against),
-             ("trend stretched", stretched), ("entered in the first 75 min of a session", lambda r: (jr.mins_since_open(r) or 0) < 75),
+             ("trend stretched", stretched), ("entered in the first 75 min of the commodity day", lambda r: (jr.mins_since_open(r) or 0) < 75),
              ("entered within 50 min of the last-alert time", lambda r: (jr.mins_to_cutoff(r) or 999) <= 50)]
     L = [f"- {len(won)} of {len(rows)} trades reached Target 1: " + ", ".join(f"{r['symbol']} ({money(r.get('a_pnl') or 0)})" for r in won[:8]) + "."]
     for name, fn in feats:

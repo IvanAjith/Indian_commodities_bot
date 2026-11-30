@@ -402,17 +402,30 @@ def format_watchlist_message(result, leg=None) -> str:
     )
 
 
-def format_carry_message(positions, price_of) -> str:
-    """Sent when a session ends with positions still open: they are NOT closed - the next session picks them up.
-    price_of(position) -> latest premium or None."""
-    lines = ["\U0001F4E6 <b>Carrying open positions into the next session</b> (no square-off - they stay open):"]
+def format_eod_check_message(pos, current_ltp: float) -> str:
+    """Sent config.EOD_WARNING_MINUTES_BEFORE_CLOSE minutes before the square-off for any position still open."""
+    expiry_short = _format_expiry_short(pos.expiry)
+    pnl_if_closed = round((current_ltp - pos.entry) * pos.lots_remaining * pos.lot_size, 2)
+    pnl_emoji = "\U0001F4B0" if pnl_if_closed >= 0 else "\U0001F4B8"
+    return (
+        f"⏳ <b>Square-off coming up</b>\n"
+        f"{pos.symbol} {expiry_short} {fmt_strike(pos.strike)} {pos.option_type} - still open "
+        f"({pos.lots_remaining} lot(s))\n"
+        f"⏰ {_now_str()}\n\n"
+        f"Entry: ₹{pos.entry:.2f}  |  Current: ₹{current_ltp:.2f}\n"
+        f"{pnl_emoji} If closed now: ₹{pnl_if_closed:+.2f}\n\n"
+        f"I'll square this off at {config.FORCE_EXIT_TIME} - nothing is held overnight. No action needed."
+    )
+
+
+def format_handover_message(positions, price_of) -> str:
+    """Sent when the EVENING session ends with trades still open: they are handed to the night session a few minutes later (not closed)."""
+    lines = ["\U0001F501 <b>Handing over to the night session</b> - these trades stay open (a few minutes without checking):"]
     for pos in positions:
         price = price_of(pos)
         now_txt = f" | now ₹{price:.2f}" if price else ""
         lines.append(f"• {pos.symbol} {_format_expiry_short(pos.expiry)} {fmt_strike(pos.strike)} {pos.option_type} - "
                      f"{pos.lots_remaining} lot(s), entry ₹{pos.entry:.2f}{now_txt}, SL ₹{pos.stoploss:.2f}")
-    lines.append("<i>The stop is only checked while a session runs; while MCX is closed overnight a gap can open below it. "
-                 "Options close automatically at expiry.</i>")
     return "\n".join(lines)
 
 
@@ -432,8 +445,15 @@ def _chunks(text: str, limit: int = 3900) -> list:
     return parts
 
 
+def tagged(text: str) -> str:
+    """Prefix a message with config.TELEGRAM_TAG so it can be told apart from the NSE bot's in the shared chat."""
+    tag = getattr(config, "TELEGRAM_TAG", "")
+    return f"{tag}\n{text}" if tag and not text.startswith(tag) else text
+
+
 def send_telegram_message(text: str) -> bool:
     token, chat_id = _get_credentials()
+    text = tagged(text)
     if not token or not chat_id:
         print("[telegram] TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set - skipping send. "
               "See README.md 'Telegram alerts'.")
@@ -454,21 +474,43 @@ def send_telegram_message(text: str) -> bool:
     return ok
 
 
-def poll_status_requests(offset, providers: dict) -> int:
-    """Checks for new incoming Telegram messages once (non-blocking) and
-    replies to recognized commands. `providers` maps a command word (no
-    leading slash, e.g. "status", "summary", "hold", "close") to a callable
-    taking ONE string argument - the rest of the message after the command
-    word, or "" if there wasn't one - and returning the reply text. E.g.
-    sending "hold PEL" calls providers["hold"]("PEL"); sending "status"
-    calls providers["status"]("").  Both "status" and "/status" (etc.) are
-    recognized. Only replies to messages from YOUR configured chat_id -
-    anything else is ignored.
+def route_command(raw_text: str, providers: dict, prefix: str = None):
+    """Decide what a Telegram message means for THIS (commodity) bot. Returns the reply text, or None to stay silent.
 
-    Returns the new offset to pass in next time (so already-seen messages
-    aren't re-processed). Call this repeatedly from the monitor loop, e.g.
-    every 15-20 seconds, not just once per full market scan.
-    """
+      /comtrades  /compnl  /comstatus  /comsummary  /comhelp  /comadd ...  /comclose ...  /comseen ...   -> answered
+      /com trades  /com add CRUDEOIL 5800 CE 120                                                         -> answered (same thing)
+      /trades  /pnl  /status ... (the plain forms)                                                       -> not ours: a short hint only
+      anything else                                                                                       -> silence
+
+    The NSE bot answers the plain forms and silently ignores anything starting with 'com', so the two never answer the same message."""
+    prefix = (prefix if prefix is not None else getattr(config, "COMMAND_PREFIX", "com")).lower()
+    parts = raw_text.strip().lstrip("/").split(maxsplit=1)
+    if not parts:
+        return None
+    word = parts[0].lower().split("@")[0]
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if word == prefix:                                   # "/com trades 5"
+        sub = rest.split(maxsplit=1)
+        if not sub:
+            return providers["help"]("") if "help" in providers else None
+        word, rest = sub[0].lower(), (sub[1].strip() if len(sub) > 1 else "")
+        provider = providers.get(word)
+        return provider(rest) if provider else None
+    if word.startswith(prefix) and word[len(prefix):] in providers:      # "/comtrades"
+        return providers[word[len(prefix):]](rest)
+    if word in providers and word != "start":
+        return (f"ℹ️ /{word} is the Indian-market command - the NSE bot is not running now. "
+                f"For commodities send /{prefix}{word}.")
+    return None
+
+
+def poll_status_requests(offset, providers: dict) -> int:
+    """Checks for new incoming Telegram messages once (non-blocking) and replies to the commodity commands (see route_command).
+    `providers` maps a command word without the prefix ("trades", "pnl", ...) to a callable taking ONE string (the text after the
+    command) and returning the reply. Only messages from YOUR configured chat are answered, and messages older than
+    config.COMMAND_MAX_AGE_SECONDS are ignored (so a command typed hours ago cannot fire when a session starts).
+
+    Returns the new offset to pass in next time. Call it repeatedly from the monitor loop, e.g. every 15-20 seconds."""
     token, chat_id = _get_credentials()
     if not token or not chat_id:
         return offset
@@ -485,6 +527,8 @@ def poll_status_requests(offset, providers: dict) -> int:
         print(f"[telegram] status poll failed (not fatal): {exc}")
         return offset
 
+    import time as _time
+    max_age = getattr(config, "COMMAND_MAX_AGE_SECONDS", 300)
     new_offset = offset
     for update in data.get("result", []):
         new_offset = update["update_id"] + 1
@@ -493,12 +537,12 @@ def poll_status_requests(offset, providers: dict) -> int:
         from_chat = str(message.get("chat", {}).get("id", ""))
         if from_chat != str(chat_id) or not raw_text:
             continue  # ignore anyone other than the configured chat
-        parts = raw_text.lstrip("/").split(maxsplit=1)
-        cmd = parts[0].lower()
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        provider = providers.get(cmd)
-        if provider:
-            send_telegram_message(provider(arg))
+        sent_at = message.get("date")
+        if max_age and sent_at and _time.time() - float(sent_at) > max_age:
+            continue  # too old to act on
+        reply = route_command(raw_text, providers)
+        if reply:
+            send_telegram_message(reply)
     return new_offset
 
 

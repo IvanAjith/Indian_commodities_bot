@@ -32,20 +32,44 @@ BENCHMARK_SYMBOL = None               # the equity bot compared stocks with NIFT
 FETCH_IV = False
 
 # ---------------------------------------------------------------------------
-# SESSIONS (MCX trades about 09:00-23:30 IST, 23:55 during US daylight saving)
+# SESSIONS - the commodity bot runs only AFTER the NSE bot's day is over
 # ---------------------------------------------------------------------------
-# NO SQUARE-OFF. Commodity positions are NOT closed at the end of a session or of the day: an open paper position is saved at the end
-# of a session (state/positions.json on the journal-data branch) and picked up again by the next one. Only these things close a trade:
-# its stoploss, its targets, a manual /close, or the option's EXPIRY (see EXPIRY_EXIT_MINUTES_BEFORE_CLOSE).
+# The NSE bot owns 09:00-15:15 on weekdays and uses the SAME Angel One key and the SAME Telegram bot, so this bot never runs then
+# (NSE_QUIET_WINDOW below is enforced in code, not just by the schedule). The commodity day is:
 #
-# GitHub stops a hosted job after 6 hours, so the MCX day is covered by three CONTIGUOUS sessions - an open position is watched
-# whenever MCX is open. Pick one with `python main.py --session morning|afternoon|night`.
-#   open: session start | no_alerts_after: last time for a NEW alert | end: the session ends and hands over | silent_until: last time
-#   for a new silent (learning-only) trade.
-# Between two sessions there is a few minutes' gap (login + history load); a stop is only checked while a session runs, and while MCX is
-# closed overnight (about 23:30 to 09:00) it is checked at the next open - a gap can fill below the stop, like a real stop-loss order.
+#   evening  15:30 -> 21:25   scanning, alerts, targets / stops
+#   night    21:30 -> 23:25   last new alert 21:45, EVERYTHING still open is squared off at 23:15, final summary
+#
+# GitHub stops a job after 6 hours, so the window is two jobs. At the end of the EVENING session its open positions are saved to
+# state/positions.json (journal-data branch of THIS repo) and the night session restores them a few minutes later - a hand-over, not
+# a carry-over. The last alert is 90 minutes before the 23:15 square-off so every trade has time to play out; nothing is ever held
+# overnight, and a position left over from an earlier day (a night session that never ran) is closed first thing.
+#   open: session start | no_alerts_after: last time for a NEW alert | end: the session ends | silent_until: last time for a new
+#   silent (learning-only) trade | square_off: close everything still open at this time (None = no square-off in this session)
+#   final: True = last session of the day: everything still open when it ends is closed.
+SESSIONS = {
+    "evening": {"open": "15:30", "check": "15:35", "no_alerts_after": "21:25", "end": "21:25", "silent_until": "21:25",
+                "square_off": None, "final": False},
+    "night":   {"open": "21:30", "check": "21:35", "no_alerts_after": "21:45", "end": "23:25", "silent_until": "22:00",
+                "square_off": "23:15", "final": True},
+}
+DEFAULT_SESSION = "evening"
+OPEN_CHECK_TIME = "15:35"     # wait until this time, then confirm via live data that MCX traded today (set per session)
+
+# The NSE bot's hours. This bot refuses to log in to Angel One (or run) on weekdays inside this window.
+NSE_QUIET_WINDOW = ("09:00", "15:20")
+
+# Positions are handed over between the two sessions through this file (journal-data branch of THIS repo, never the NSE bot's repo).
+CARRY_POSITIONS = True
+STATE_FILE = "state/positions.json"
+
+# Options expire: a position cannot be held past its expiry. On the expiry date it is closed (level "EXPIRY") this many minutes before
+# the MCX close at the market price. (The 23:15 square-off normally comes first; this covers unusual cases.)
+EXPIRY_EXIT_MINUTES_BEFORE_CLOSE = 20
+
+
 def _mcx_close():
-    """MCX evening close: 23:30 IST normally, 23:55 while US daylight saving time is on (crude, gold, silver, natural gas)."""
+    """MCX evening close: 23:30 IST normally, 23:55 while US daylight saving time is on. Used only for the expiry exit."""
     try:
         import datetime as _dt
         from zoneinfo import ZoneInfo
@@ -55,23 +79,17 @@ def _mcx_close():
 
 
 MCX_CLOSE = _mcx_close()
-_NIGHT_END = "23:50" if MCX_CLOSE == "23:55" else "23:25"
-SESSIONS = {
-    "morning":   {"open": "09:00", "check": "09:10", "no_alerts_after": "14:30", "end": "14:55", "silent_until": "14:40"},
-    "afternoon": {"open": "15:00", "check": "15:05", "no_alerts_after": "20:30", "end": "20:55", "silent_until": "20:40"},
-    # Night alerts stop early (22:30): a position opened late is carried through the closed hours with no stop being watched.
-    "night":     {"open": "21:00", "check": "21:05", "no_alerts_after": "22:30", "end": _NIGHT_END, "silent_until": "22:40"},
-}
-DEFAULT_SESSION = "morning"
-OPEN_CHECK_TIME = "09:10"     # wait until this time, then confirm via live data that MCX traded today (set per session)
 
-# Positions are carried between sessions through this file (kept on the journal-data branch by the workflow, NEVER in the NSE bot's repo).
-CARRY_POSITIONS = True
-STATE_FILE = "state/positions.json"
-
-# Options expire: a position cannot be carried past its expiry. On the expiry date it is closed (level "EXPIRY") this many minutes before
-# the evening close at the market price; a position found after its expiry date has passed is closed at its last known price.
-EXPIRY_EXIT_MINUTES_BEFORE_CLOSE = 20
+# ---------------------------------------------------------------------------
+# Telegram: ONE bot and ONE chat shared with the NSE bot
+# ---------------------------------------------------------------------------
+# Every message from this bot starts with TELEGRAM_TAG so you can tell it from the NSE bot's. Commands: the NSE bot answers /trades,
+# /pnl, ...; this bot answers the SAME words with a "com" prefix: /comtrades, /compnl, /comstatus, /comsummary, /comhelp, /comadd,
+# /comclose, /comseen ("/com trades" works too). It ignores the plain forms (it only hints that they belong to the NSE bot) and ignores
+# commands older than COMMAND_MAX_AGE_SECONDS (so one typed hours ago cannot fire by surprise when a session starts).
+TELEGRAM_TAG = "\U0001F6E2 <b>MCX</b>"
+COMMAND_PREFIX = "com"
+COMMAND_MAX_AGE_SECONDS = 300
 
 # ---------------------------------------------------------------------------
 # TRADING STYLE (intraday, nearest-expiry options on MCX futures)
@@ -96,7 +114,7 @@ ALERT_SCORE = 70.0               # a Telegram ENTRY ALERT is sent for every sign
 SHADOW_TRACK_LOWER_BAND = True   # signals between MIN_SIGNAL_SCORE and ALERT_SCORE send NO alert, but are paper-traded
                                  # silently and written to the journal, so the weekly review can tell whether the
                                  # lower band really is worse (and the alert score can be set from data, not a guess)
-NO_ALERTS_AFTER = "14:30"        # no entry alerts or heads-ups from this IST time on: a trade opened later has too little time
+NO_ALERTS_AFTER = "21:25"        # no entry alerts or heads-ups from this IST time on: a trade opened later has too little time
                                  # before the 15:10 square-off. Signals after it are tracked silently (journal only).
                                  # None = no cutoff.
 MAX_ALERTS_PER_SCAN = 2          # at most this many new alerts per scan, best score first. Others are NOT lost:
@@ -191,7 +209,7 @@ PAPER_TRACK_ALL_SIGNALS = True     # paper-trade EVERY alert the bot sends, so p
                                    # positions, and if one lot is bigger than the 5%-risk rule
                                    # allows it is still tracked as 1 lot (marked "oversize").
                                    # Set False for a strict, capital-limited simulation.
-FORCE_EXIT_TIME = None             # NO square-off in the commodity bot (positions carry between sessions, see SESSIONS). Expiry exits only.
+FORCE_EXIT_TIME = None             # set per session by apply_session(): 23:15 in the night (final) session, None in the evening session
 
 # How long before FORCE_EXIT_TIME to send an end-of-day check-in for any
 # still-open position: current P&L if closed now, plus a reminder that
@@ -237,8 +255,8 @@ LIVE_SIGNAL_RUN_TIME = "09:10"
 # setups it hasn't already alerted on today (see main.py run_monitor).
 # Note: NSE pre-open is 09:00-09:08, continuous matching starts 09:15 - 09:00
 # is fine as a "start watching" time, quotes just won't be fully live until 09:15.
-MARKET_OPEN_TIME = "09:00"      # per-session values are set by apply_session() below
-MARKET_CLOSE_TIME = "14:55"
+MARKET_OPEN_TIME = "15:30"      # per-session values are set by apply_session() below
+MARKET_CLOSE_TIME = "21:25"
 import os as _os
 MONITOR_INTERVAL_SECONDS = int(_os.environ.get("MCX_SCAN_INTERVAL", 30))   # env var overrides (GitHub Actions uses 30) # 3 min between scans - tune against your
                                  # broker's rate limits if you widen the universe
@@ -315,7 +333,7 @@ TWO_STAGE_FULL_EVERY = 20
 PRELOAD_BEFORE_OPEN = True
 # Silent tracking (paper trades below 70 or after the cutoff, journal only) stops at this time: a trade opened with a few minutes
 # before the 15:10 square-off teaches nothing.
-SILENT_TRACK_UNTIL = "14:40"
+SILENT_TRACK_UNTIL = "21:25"
 
 # ---------------------------------------------------------------------------
 # Score changes learned from the 26 Nov 2026 journal (silent winners TCS and HCLTECH vs the rest) - added 26 Nov evening
@@ -393,13 +411,14 @@ REGIME_MAX_TRADES_PER_INDEX = 3
 # ---------------------------------------------------------------------------
 ACTIVE_SESSION = DEFAULT_SESSION
 SESSION_END = SESSIONS[DEFAULT_SESSION]["end"]
+FINAL_SESSION = SESSIONS[DEFAULT_SESSION].get("final", False)
 
 
 def apply_session(name: str) -> dict:
-    """Make `name` (a key of SESSIONS) the active session: sets the market window, entry cut-off, silent-tracking limit,
-    and the open check (there is no square-off). Returns the session dict."""
+    """Make `name` (a key of SESSIONS) the active session: market window, entry cut-off, silent-tracking limit, open check, the
+    square-off time (None when the session has none) and whether it is the day's final session. Returns the session dict."""
     global ACTIVE_SESSION, SESSION_END, MARKET_OPEN_TIME, MARKET_CLOSE_TIME, NO_ALERTS_AFTER, SILENT_TRACK_UNTIL
-    global OPEN_CHECK_TIME
+    global OPEN_CHECK_TIME, FORCE_EXIT_TIME, FINAL_SESSION
     if name not in SESSIONS:
         raise ValueError(f"unknown session {name!r}; choose one of {sorted(SESSIONS)}")
     s = SESSIONS[name]
@@ -407,14 +426,27 @@ def apply_session(name: str) -> dict:
     MARKET_OPEN_TIME, MARKET_CLOSE_TIME = s["open"], s["end"]
     NO_ALERTS_AFTER, SILENT_TRACK_UNTIL = s["no_alerts_after"], s["silent_until"]
     OPEN_CHECK_TIME = s["check"]
+    FORCE_EXIT_TIME = s.get("square_off")
+    FINAL_SESSION = bool(s.get("final", False))
     SESSION_END = s["end"]
     return s
 
 
 def session_for_clock(hhmm: str) -> str:
-    """Which session a clock time (IST, 'HH:MM') belongs to: the one whose window contains it, else the next one to open."""
+    """Which session a clock time (IST, 'HH:MM') belongs to: the one whose window contains it, else the next one to open
+    (after the last session: the first)."""
     for name, s in SESSIONS.items():
         if s["open"] <= hhmm < s["end"]:
             return name
     later = sorted((s["open"], n) for n, s in SESSIONS.items() if s["open"] > hhmm)
-    return later[0][1] if later else "morning"
+    return later[0][1] if later else next(iter(SESSIONS))
+
+
+def day_open() -> str:
+    """The first session's open time (the commodity day starts here)."""
+    return min(s["open"] for s in SESSIONS.values())
+
+
+def day_last_cutoff() -> str:
+    """The latest time any session still gives a NEW alert."""
+    return max(s["no_alerts_after"] for s in SESSIONS.values())

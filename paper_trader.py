@@ -29,7 +29,7 @@ class Fill:
     option_type: str
     strike: float
     expiry: str
-    level: str          # "T1", "T2", "T3", "SL", "EXPIRY", "MANUAL" ("TIME" only from the legacy close_all)
+    level: str          # "T1", "T2", "T3", "SL", "TIME" (23:15 square-off), "EXPIRY", "MANUAL"
     lots: int
     price: float
     pnl: float
@@ -62,7 +62,7 @@ class PaperPosition:
     booked_levels: set = field(default_factory=set)
     status: str = "OPEN"        # OPEN, PARTIAL, CLOSED
     fills: list = field(default_factory=list)
-    held_over: bool = False     # True = user asked to skip today's auto square-off
+    held_over: bool = False     # (unused in the commodity bot - there is no /hold) True = user asked to skip today's auto square-off
                                  # (via the "hold SYMBOL" Telegram command). Resets
                                  # to False at the next day rollover - a same-day-only
                                  # override, not a standing "always carry" instruction.
@@ -273,7 +273,7 @@ class PaperTradingAccount:
         self.open_positions.append(pos)
         return pos
 
-    # ---- expiry (the ONLY time-based exit: there is no square-off, positions carry between sessions) ----------------------
+    # ---- expiry and stale positions ------------------------------------------------------------------------------------
     @staticmethod
     def parse_expiry(expiry: str):
         """Angel One '19DEC2026' or ISO '2026-12-19' -> date, else None."""
@@ -312,7 +312,24 @@ class PaperTradingAccount:
             n += 1
         return n
 
-    # ---- state carried between sessions --------------------------------------------------------------------------------
+    def close_stale(self, today: dt.date = None) -> int:
+        """Close every position that was opened on an EARLIER day at its last known price (level TIME). Nothing is held overnight;
+        a position can only be this old if the session that should have squared it off never ran. Returns how many were closed."""
+        today = today or dt.date.today()
+        n = 0
+        for pos in self.open_positions + self.shadow_positions:
+            if pos.status == "CLOSED" or pos.lots_remaining <= 0:
+                continue
+            try:
+                opened = dt.datetime.fromisoformat(pos.opened_at).date()
+            except (TypeError, ValueError):
+                continue
+            if opened < today:
+                self._fill(pos, "TIME", pos.lots_remaining, pos.last_price or pos.entry)
+                n += 1
+        return n
+
+    # ---- state handed over between the two sessions -------------------------------------------------------------------- --------------------------------------------------------------------------------
     @staticmethod
     def _pos_to_dict(pos: PaperPosition) -> dict:
         d = asdict(pos)
@@ -372,6 +389,7 @@ class PaperTradingAccount:
         fresh LTP for each open leg to book partial targets / stoploss / the
         end-of-day time exit."""
         now = dt.datetime.now()
+        force_exit = bool(config.FORCE_EXIT_TIME) and now.strftime("%H:%M") >= config.FORCE_EXIT_TIME
 
         for pos in self.open_positions + self.shadow_positions:
             if pos.status == "CLOSED" or pos.lots_remaining <= 0:
@@ -417,8 +435,11 @@ class PaperTradingAccount:
                         if level == "T2" and pos.n_targets >= 3 and config.TRAIL_SL_TO_T1_AFTER_T2:
                             pos.stoploss = max(pos.stoploss, pos.target1)   # trail the stop up to Target 1
 
-            # No square-off: the only time-based exit is the option's expiry.
-            if pos.lots_remaining > 0 and self.is_expired(pos, now):
+            # Square-off (night session, config.FORCE_EXIT_TIME = 23:15): close everything still open at the market price.
+            if force_exit and pos.lots_remaining > 0 and not pos.held_over:
+                self._fill(pos, "TIME", pos.lots_remaining, current_ltp)
+            # Expiry: an option cannot be held past its expiry.
+            elif pos.lots_remaining > 0 and self.is_expired(pos, now):
                 self._fill(pos, "EXPIRY", pos.lots_remaining, current_ltp)
 
     def manual_close(self, pos: PaperPosition, price: float):
@@ -432,8 +453,8 @@ class PaperTradingAccount:
         self._fill(pos, "MANUAL", pos.lots_remaining, price)
 
     def close_all(self, ltp_lookup, level: str = "TIME"):
-        """Closes every still-open position at the latest known price (ltp_lookup(position) -> price or None). NOT used at the end of
-        a commodity session (positions are carried instead); kept for tests and manual tooling. Returns the number closed."""
+        """Closes every still-open position at the latest known price (ltp_lookup(position) -> price or None). Used when the day's FINAL
+        session ends, so nothing is left open overnight. Returns the number closed."""
         closed = 0
         for pos in self.open_positions + self.shadow_positions:
             if pos.status == "CLOSED" or pos.lots_remaining <= 0:

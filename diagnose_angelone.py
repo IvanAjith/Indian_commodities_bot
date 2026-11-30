@@ -24,6 +24,7 @@ import json
 import datetime as dt
 
 import config
+import isolation
 import angelone_provider as ap
 
 
@@ -33,6 +34,7 @@ def show(title, obj, limit=1400):
 
 
 def main():
+    isolation.refuse_during_nse_hours("this diagnostic")   # it logs in to Angel One: never during the NSE bot's hours
     names = [a.upper() for a in sys.argv[1:]] or ap.commodity_names()
     print("Logging in to Angel One ...")
     p = ap.AngelOneDataProvider()

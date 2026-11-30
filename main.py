@@ -27,16 +27,19 @@ from strategy import pick_reasoned_strike, build_trade_idea, _pick_strike, max_c
 from paper_trader import PaperTradingAccount
 from telegram_notifier import (
     notify_new_signals, send_telegram_message, format_exit_message, poll_status_requests,
-    format_watchlist_message, format_carry_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
+    format_watchlist_message, format_eod_check_message, format_handover_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
 )
 import backtest as bt
 import isolation
+import market_calendar as mc
 
 
 def _minus_minutes(hhmm: str, minutes: int) -> str:
     t = dt.datetime.strptime(hhmm, "%H:%M") - dt.timedelta(minutes=minutes)
     return t.strftime("%H:%M")
 
+
+SQUARE_OFF_TEXT = (config.SESSIONS.get("night", {}).get("square_off") or "the end of the day") + " IST"
 
 CONSECUTIVE_FAILURE_LIMIT = 5  # abort the run instead of grinding through
                                # the whole universe once the feed is clearly down
@@ -220,7 +223,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
     signals and no wasted minutes. If the check can't be answered, carry on.
     """
     session_end, clipped_to = job_limit_end(session_end, dt.datetime.now())
-    # (No square-off when a session is clipped either: open positions are saved and the next session carries them on.)
+    # (If a session is clipped by GitHub's 6-hour limit it simply ends early; an evening session hands over, the night session squares off.)
     state = {
         "last_scan_at": None, "alerted_today": set(), "last_signal_count": 0,
         "day_log": _fresh_day_log(), "watchlisted_today": set(),
@@ -236,6 +239,9 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                                               # alert firing for a direction that
                                               # already got a full buy signal today.
     }
+
+    eod_warning_time = (_minus_minutes(config.FORCE_EXIT_TIME, config.EOD_WARNING_MINUTES_BEFORE_CLOSE)
+                        if config.FORCE_EXIT_TIME else None)
 
     def _in_market_hours(now: dt.datetime) -> bool:
         hhmm = now.strftime("%H:%M")
@@ -338,8 +344,8 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         return "\n".join(lines)
 
     def _handle_hold(arg: str) -> str:
-        return ("There is no square-off in the commodity bot, so there is nothing to hold: every open position is carried from one "
-                "session to the next until its stop, a target, your 'close SYMBOL [price]', or the option's expiry closes it.")
+        return ("There is no hold: nothing is carried overnight. Every open commodity trade is squared off at "
+                f"{SQUARE_OFF_TEXT} (or earlier by its stop / targets). Use /comclose SYMBOL [price] to record your own exit.")
 
     def _handle_close(arg: str) -> str:
         if not account:
@@ -620,7 +626,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
 
     def _handle_add(arg: str) -> str:
         """/add SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself."""
-        usage = "Usage: /add SYMBOL STRIKE CE|PE ENTRY [LOTS]   e.g. /add CRUDEOIL 5800 CE 120.5"
+        usage = "Usage: /comadd SYMBOL STRIKE CE|PE ENTRY [LOTS]   e.g. /comadd CRUDEOIL 5800 CE 120.5"
         if not account:
             return "Paper trading isn't enabled for this run, so I can't track trades."
         parts = arg.split()
@@ -661,16 +667,17 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
 
     def _handle_help(_arg: str = "") -> str:
         return (
-            "\U0001F4CB <b>Commands</b>\n"
-            "/help - this list\n"
-            "/status - is the bot scanning right now\n"
-            "/trades - open paper trades with live P&L\n"
-            "/pnl - profit and loss (booked + open)\n"
-            "/summary - today's signals, exits and P&L\n"
-            "/add SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself\n"
-            "/seen SYMBOL [SYMBOL ...] - mark stocks as already alerted today\n"
-            "/close SYMBOL [price] - record a position as closed\n"
-            "<i>I only answer while a session is running (morning 09:00-14:55, afternoon 15:00-20:55, night 21:00-23:25 IST).</i>"
+            "\U0001F4CB <b>Commodity (MCX) commands</b> - the plain forms (/trades, /pnl ...) belong to the Indian-market bot\n"
+            "/comhelp - this list\n"
+            "/comstatus - is the bot scanning right now\n"
+            "/comtrades - open paper trades with live P&L\n"
+            "/compnl - profit and loss (booked + open)\n"
+            "/comsummary - today's signals, exits and P&L\n"
+            "/comadd SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself\n"
+            "/comseen SYMBOL [SYMBOL ...] - mark commodities as already alerted\n"
+            "/comclose SYMBOL [price] - record a position as closed\n"
+            f"<i>I only answer while a commodity session is running ({config.SESSIONS['evening']['open']}-"
+            f"{config.SESSIONS['night']['end']} IST, weekdays). \"/com trades\" works as well as \"/comtrades\".</i>"
         )
 
     def _handle_trades(_arg: str = "") -> str:
@@ -723,17 +730,18 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
     if account is not None and config.CARRY_POSITIONS:
         restored = account.load_state()
         if restored:
+            stale = account.close_stale()
             expired = account.settle_expired_at_last_price()
-            print(f"[monitor] restored {restored} carried position(s) from {config.STATE_FILE}; {expired} had expired and were closed.")
+            print(f"[monitor] restored {restored} position(s) handed over in {config.STATE_FILE}; {stale} were from an earlier day "
+                  f"and were closed; {expired} had expired and were closed.")
             for p in account.open_positions:
                 if p.status != "CLOSED" and not p.shadow:
                     state["alerts_by_symbol"][p.symbol] = max(state["alerts_by_symbol"].get(p.symbol, 0), 1)
-            if config.TELEGRAM_ENABLED:
-                still = [p for p in account.open_positions if p.status != "CLOSED" and not p.shadow]
-                if still:
-                    send_telegram_message("\U0001F4E6 <b>Carried from the previous session:</b>\n" + "\n".join(
-                        f"• {p.symbol} {fmt_strike(p.strike)} {p.option_type} - {p.lots_remaining} lot(s), entry ₹{p.entry:.2f}, "
-                        f"SL ₹{p.stoploss:.2f}" for p in still))
+            still = [p for p in account.open_positions if p.status != "CLOSED" and not p.shadow]
+            if config.TELEGRAM_ENABLED and still:
+                send_telegram_message("\U0001F501 <b>Picked up from the evening session:</b>\n" + "\n".join(
+                    f"• {p.symbol} {fmt_strike(p.strike)} {p.option_type} - {p.lots_remaining} lot(s), entry ₹{p.entry:.2f}, "
+                    f"SL ₹{p.stoploss:.2f}" for p in still))
 
     def _save_state():
         if account is not None and config.CARRY_POSITIONS:
@@ -800,16 +808,21 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             f"For an evening test use e.g. 22:45, not 10:45."
         )
     if config.TELEGRAM_ENABLED:
+        first = config.ACTIVE_SESSION == next(iter(config.SESSIONS))
+        intro = ("\U0001F1EE\U0001F1F3 <b>The Indian market session is over - it is time for commodities.</b>\n"
+                 "\U0001F6E2 <b>Commodity (MCX) scanning has started</b> and will run continuously "
+                 f"(crude oil, natural gas, gold, silver). Watch-list heads-ups and entry alerts will come here, with targets and stoploss.\n"
+                 if first else
+                 "\U0001F319 <b>Commodity night session started</b> - continuous scanning goes on.\n")
         send_telegram_message(
-            f"\U0001F7E2 <b>Bot started</b> {dt.datetime.now():%d %b %H:%M} IST\n"
-            f"Scanning every ~{config.MONITOR_INTERVAL_SECONDS}s (plus scan time)"
-            f"{' until ' + session_end + ' IST (24-hour clock)' if session_end else ''}. "
-            f"Alerts for scores {config.ALERT_SCORE:.0f}+.\n"
-            f"The daily history is loaded first (before the open, if I started early), then the first scan; "
-            f"you can already send /add or /trades meanwhile."
-            + (f"\n⚠️ GitHub stops a job after 6 hours, so this session can only run until {clipped_to}: "
-               f"this session ends then and hands over (open trades are carried, not closed). "
-               f"(Starting at the session open avoids this.)" if clipped_to else "")
+            intro +
+            f"\U0001F7E2 <b>Bot started</b> {dt.datetime.now():%d %b %H:%M} IST - scanning every ~{config.MONITOR_INTERVAL_SECONDS}s "
+            f"(plus scan time){' until ' + session_end + ' IST' if session_end else ''}. Alerts for scores {config.ALERT_SCORE:.0f}+.\n"
+            f"New alerts stop at {config.NO_ALERTS_AFTER}"
+            f"{'; everything still open is squared off at ' + config.FORCE_EXIT_TIME if config.FORCE_EXIT_TIME else ''}.\n"
+            f"Commands: /comhelp (the plain /help, /trades ... are the Indian-market bot's)."
+            + (f"\n⚠️ GitHub stops a job after 6 hours, so this session can only run until {clipped_to}."
+               if clipped_to else "")
         )
 
     def _fetch_while_polling(chain_filter=None):
@@ -854,22 +867,28 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         return line
 
     def _end_session():
-        carried = []
+        handed_over = []
         if account:
-            _save_state()
-            carried = [p for p in account.open_positions if p.status != "CLOSED" and p.lots_remaining > 0 and not p.shadow]
-            print(f"[monitor] session end - {len(carried)} open position(s) carried to the next session (no square-off).")
-
             def _price(pos):
                 leg = find_leg(state["last_snap_by_symbol"].get(pos.symbol), pos)
                 return leg.ltp if leg else (pos.last_price or None)
+            if config.FINAL_SESSION:
+                # the day's last session: nothing is held overnight - close whatever is still open at the latest price
+                closed = account.close_all(_price)
+                print(f"[monitor] final session end - squared off {closed} open paper position(s).")
+            handed_over = ([] if config.FINAL_SESSION else
+                           [p for p in account.open_positions if p.status != "CLOSED" and p.lots_remaining > 0 and not p.shadow])
+            _save_state()
+            if handed_over:
+                print(f"[monitor] session end - {len(handed_over)} open position(s) handed to the next session.")
         if config.TELEGRAM_ENABLED:
             send_telegram_message(
-                "\U0001F51A <b>Session ended.</b>\n" + _summary_text() +
+                ("\U0001F51A <b>Commodity day ended - everything is squared off.</b>\n" if config.FINAL_SESSION
+                 else "\U0001F51A <b>Evening session ended.</b>\n") + _summary_text() +
                 f"\n\n\U0001F916 Bot health: {state['scans']} scans completed, "
                 f"{state['symbols_scanned']} symbols per scan." + _timing_line())
-            if carried:
-                send_telegram_message(format_carry_message(carried, _price))
+            if handed_over:
+                send_telegram_message(format_handover_message(handed_over, _price))
 
     try:
         while True:
@@ -930,6 +949,15 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                         continue
                     _sleep_with_status_polling(min(30, config.MONITOR_INTERVAL_SECONDS + 20))
                     continue
+                # Holiday file says only the exchange's MORNING session is closed today (it reopens at 17:00): do not conclude
+                # "closed" before then. (The file only ever DELAYS the live check, to 17:10 at most - it can never block a trading day.)
+                try:
+                    morning_only = mc.closed_sessions(dt.date.today(), mc.load_holidays()[0]) == ["morning"]
+                except Exception:
+                    morning_only = False
+                if morning_only and now.strftime("%H:%M") < "17:10":
+                    _sleep_with_status_polling(min(60, config.MONITOR_INTERVAL_SECONDS + 30))
+                    continue
                 traded = None
                 for attempt in range(3):
                     traded = provider.traded_today() if hasattr(provider, "traded_today") else None
@@ -944,7 +972,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                     if config.TELEGRAM_ENABLED:
                         send_telegram_message(
                             f"\U0001F4C5 <b>Market closed today</b> ({dt.date.today():%A, %d %b}).\n"
-                            f"No trading data for today, so the bot is standing down - no signals today.")
+                            f"No MCX trading data for today, so the commodity bot is standing down - no signals today.")
                     break
                 print("[monitor] market is trading today - scanning.")
 
@@ -1197,7 +1225,23 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                         account.mark_to_market(pos.symbol, pos.option_type, pos.strike, leg.ltp)
                 print(f"[paper] running summary: {account.summary()}")
 
-                _save_state()   # carried positions are re-written after every scan, so a crash loses at most one scan
+                _save_state()   # open positions are re-written after every scan, so a crash loses at most one scan
+
+                # Heads-up before the square-off (night session only)
+                hhmm_now = now.strftime("%H:%M")
+                if eod_warning_time and eod_warning_time <= hhmm_now < config.FORCE_EXIT_TIME:
+                    for pos in account.open_positions:
+                        if pos.status == "CLOSED":
+                            continue
+                        key = (pos.symbol, pos.option_type, pos.strike, pos.expiry, today.isoformat())
+                        if key in state["eod_warned_today"]:
+                            continue
+                        leg = find_leg(snap_by_symbol.get(pos.symbol), pos)
+                        if not leg:
+                            continue
+                        state["eod_warned_today"].add(key)
+                        if config.TELEGRAM_ENABLED:
+                            send_telegram_message(format_eod_check_message(pos, leg.ltp))
 
             cycles += 1
             if max_cycles and cycles >= max_cycles:
@@ -1250,13 +1294,14 @@ if __name__ == "__main__":
                          help="testing only: stop monitor after N cycles instead of running to market close")
     args = parser.parse_args()
 
-    isolation.assert_isolated()
+    if not args.mock:
+        isolation.refuse_during_nse_hours("the commodity bot")   # exits quietly: no login, no Telegram, nothing
     session_name = args.session or config.session_for_clock(dt.datetime.now().strftime("%H:%M"))
     session_cfg = config.apply_session(session_name)
     if args.session_end is None:
         args.session_end = session_cfg["end"]
     print(f"[main] MCX session: {session_name} ({session_cfg['open']}-{session_cfg['end']} IST, "
-          f"no new alerts after {session_cfg['no_alerts_after']}, NO square-off - positions carry over)")
+          f"no new alerts after {session_cfg['no_alerts_after']}, {'square-off ' + session_cfg['square_off'] if session_cfg.get('square_off') else 'hands open trades to the next session'})")
 
     try:
         provider = get_provider(prefer_live=not args.mock, broker=args.broker, strict=args.strict)

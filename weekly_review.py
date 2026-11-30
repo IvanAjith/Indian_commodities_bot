@@ -60,12 +60,12 @@ def b_score(r):
 
 
 def b_time(r):
-    """Entry time relative to the session it belongs to (morning 09:00-14:35 / evening 17:00-22:55)."""
+    """Entry time as minutes after the commodity day starts (15:30)."""
     m = jr.mins_since_open(r)
     if m is None:
         return "unknown"
-    band = "first 30 min" if m < 30 else "30-90 min" if m < 90 else "90-180 min" if m < 180 else "after 180 min"
-    return f"{jr.session_of(r)}: {band}"
+    return ("first 30 min" if m < 30 else "30-90 min" if m < 90 else "90-180 min" if m < 180 else
+            "180-300 min" if m < 300 else "after 300 min")
 
 
 def b_volume(r):
