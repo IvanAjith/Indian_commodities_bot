@@ -265,6 +265,12 @@ class AngelOneDataProvider:
         return fut
 
     @staticmethod
+    def _lot(symbol: str, inst) -> int:
+        """Rupees per Re 1 move of the premium: the master's lotsize x config.LOT_MULTIPLIER (gold is quoted per 10 g, see config)."""
+        raw = float(inst.get("lotsize", 1) or 1)
+        return max(int(round(raw * config.LOT_MULTIPLIER.get(symbol.upper(), 1))), 1)
+
+    @staticmethod
     def _raw_strike(inst) -> float:
         return float(inst.get("strike") or 0)
 
@@ -522,7 +528,7 @@ class AngelOneDataProvider:
                 oi_change_pct=self._oi_change_pct(inst["token"], current_oi),
                 iv=iv_map.get((strike, option_type), 0.0),
                 volume=int(row.get("tradeVolume", 0) or 0),
-                lot_size=int(float(inst.get("lotsize", 1) or 1)),   # from the instrument master
+                lot_size=self._lot(symbol, inst),   # from the instrument master, adjusted by config.LOT_MULTIPLIER
             ))
         return quotes
 
@@ -568,7 +574,7 @@ class AngelOneDataProvider:
                 or self._find_contract(symbol, strike, option_type, tol=0.51))
         if not inst:
             return None
-        return inst["expiry"], int(float(inst.get("lotsize", 1) or 1)), self._strike(symbol, inst)
+        return inst["expiry"], self._lot(symbol, inst), self._strike(symbol, inst)
 
     # -- universe --------------------------------------------------------
     def get_universe(self) -> list:

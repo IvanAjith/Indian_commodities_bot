@@ -28,6 +28,17 @@ AUTO_UNIVERSE = False                 # (equity bot feature - not used)
 AUTO_UNIVERSE_MAX_STOCKS = 0
 BENCHMARK_SYMBOL = None               # the equity bot compared stocks with NIFTY; commodities have no common benchmark
 
+# Angel One's instrument master gives the lot in the exchange's own unit, which is NOT always the unit the premium is quoted in. The bot
+# needs "rupees per Rs 1 move of the premium". Verified on the live master (30 Nov 2026): CRUDEOIL 100 bbl, NATURALGAS 1250 mmBtu, SILVER 30 kg
+# (quoted per kg), SILVERM 5 kg, CRUDEOILM 10, NATGASMINI 250 are all right as they are - but GOLD is listed as lotsize 1 (a 1 kg lot) while
+# its premium is per 10 g (so 100 per Re 1), and GOLDM as lotsize 100 (a 100 g lot) while the premium is per 10 g (so 10). Multiplier x master lot:
+LOT_MULTIPLIER = {"GOLD": 100, "GOLDM": 0.1}
+
+# Do not alert on a contract that is not really trading: its price is not a price. Checked on the ATM contract at alert time (verified live:
+# the full-size GOLD and SILVER options showed zero volume and zero open interest).
+MIN_OPTION_VOLUME = 1000
+MIN_OPTION_OI = 1000
+
 # Implied volatility needs one extra API call per symbol. Off by default (see equity bot notes).
 FETCH_IV = False
 

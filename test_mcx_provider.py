@@ -161,6 +161,12 @@ class MCXProviderTests(unittest.TestCase):
         self.assertEqual(snap.held_quotes[0].strike, 5500.0)
         self.assertEqual(p.quick_prices(p.watch_contracts)[("CRUDEOIL", 5500.0, "PE", d(10))] > 0, True)
 
+    def test_gold_lot_sizes_are_converted_to_rupees_per_rupee(self):
+        """Verified on the live master: GOLD is lotsize 1 (a 1 kg lot) and GOLDM 100 (100 g) while gold premiums are per 10 g."""
+        for name, raw, expected in (("GOLD", "1", 100), ("GOLDM", "100", 10), ("CRUDEOIL", "100", 100), ("SILVER", "30", 30),
+                                    ("SILVERM", "5", 5), ("NATURALGAS", "1250", 1250), ("CRUDEOILM", "10", 10), ("NATGASMINI", "250", 250)):
+            self.assertEqual(ap.AngelOneDataProvider._lot(name, {"lotsize": raw}), expected, name)
+
     def test_contract_info_and_find_contract(self):
         p, _ = make_provider(100)
         p._scale_cache["CRUDEOIL"] = 100.0

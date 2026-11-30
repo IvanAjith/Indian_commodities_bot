@@ -496,7 +496,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                                            trigger_reasons=[f"intraday regime {st_i.lower()}: 15-min EMA9 {'above' if ctx_i['ema_up_15m'] else 'below'} EMA20, "
                                                             f"price {'above' if ctx_i.get('above_vwap') else 'below'} VWAP, day {change:+.2f}%"])
                 idea_r = build_trade_idea(snap_i, fake)
-                if not idea_r or _over_budget(idea_r.entry, idea_r.lot_size):
+                if not idea_r or _over_budget(idea_r.entry, idea_r.lot_size) or _illiquid(idea_r.symbol, idea_r.strike, idea_r.option_type):
                     continue
                 idea_r.context.update({"variant": "index_regime", "entry_clock": dt.datetime.now().strftime("%H:%M"), "intraday": ctx_i,
                                        "regime": row, "why_shadow": "silent index regime test"})
@@ -544,6 +544,14 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             move = -move
         return move <= -limit
 
+    def _illiquid(symbol: str, strike: float, option_type: str) -> bool:
+        """True if this option shows almost no trading (volume / open interest under config.MIN_OPTION_*): its quote is not a real price."""
+        snap = state["last_snap_by_symbol"].get(symbol)
+        for q in (list(snap.option_chain) if snap else []):
+            if q.strike == strike and q.option_type == option_type:
+                return (q.volume or 0) < config.MIN_OPTION_VOLUME or (q.oi or 0) < config.MIN_OPTION_OI
+        return False      # not in the latest chain: do not block on missing data
+
     def _over_budget(entry: float, lot_size: int) -> bool:
         cap = max_cost_per_lot()
         return bool(cap) and entry * lot_size > cap
@@ -566,7 +574,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             idea_s = build_trade_idea(snap_s, r)
         except Exception:
             return
-        if not idea_s or _over_budget(idea_s.entry, idea_s.lot_size):
+        if not idea_s or _over_budget(idea_s.entry, idea_s.lot_size) or _illiquid(idea_s.symbol, idea_s.strike, idea_s.option_type):
             return
         idea_s.context["entry_clock"] = dt.datetime.now().strftime("%H:%M")
         idea_s.context["intraday"] = _intraday_context(r.symbol)
@@ -1060,6 +1068,8 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                     leg_c = None
                 if leg_c is not None and _over_budget(leg_c.ltp, leg_c.lot_size):
                     continue  # contract is over the per-lot budget - not interesting for this account
+                if leg_c is not None and _illiquid(r.symbol, leg_c.strike, leg_c.option_type):
+                    continue  # barely traded - no heads-up either
                 cand_legs[r.symbol] = leg_c
                 key = (r.symbol, r.bias, today.isoformat())
                 if key in state["watchlisted_today"] or (r.symbol, r.bias) in state["signaled_directions_today"]:
@@ -1141,6 +1151,13 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                     idea = build_trade_idea(snap_r, r, leg=pick["leg"], strike_pick=pick)
                     if not idea:
                         continue
+                if _illiquid(idea.symbol, idea.strike, idea.option_type):
+                    tag = (r.symbol, "illiquid", today.isoformat())
+                    if tag not in state["suppressed_logged"]:
+                        state["suppressed_logged"].add(tag)
+                        print(f"[monitor] {now:%H:%M} - no {r.symbol} alert: the {fmt_strike(idea.strike)} {idea.option_type} is barely traded "
+                              f"(volume/open interest under {config.MIN_OPTION_VOLUME:,}/{config.MIN_OPTION_OI:,}).")
+                    continue
                 if _over_budget(idea.entry, idea.lot_size):
                     # ATM costs more than the budget: look along the chain for a cheaper strike chosen by reasons (an alert),
                     # otherwise skip it (counted in the daily summary) and test the reasoned strike silently
