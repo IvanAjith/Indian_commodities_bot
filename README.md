@@ -33,7 +33,7 @@ Two sources of calls run side by side, and the journal tells them apart:
 | 23:00-23:15 | ⏳ warning for anything still open, then **23:15 square-off** of every open trade at the market price |
 | ~23:25 | **🔚 Commodity day ended - everything is squared off** + the day's summary; journal saved; 🧪 nightly learning note |
 | 23:45 | Holiday notice (only if tomorrow is a full or partial MCX holiday) |
-| Saturday 11:00 | Weekly review of the journal |
+| Friday 23:50 | Weekly review of the journal (after the night session) |
 
 A position found from an **earlier day** (a night session that never ran) is closed at its last price first thing - nothing is ever carried
 overnight. Options also close at **expiry** if that comes first (📅 expiry exit).
@@ -234,7 +234,7 @@ morning-only closure); the bot itself decides from live data, so a wrong entry c
 ## Journal and learning loop
 
 Every closed trade (silent ones too) is written up in `journal/YYYY-MM-DD.md` / `trades.jsonl` on the **`journal-data` branch**, with measured
-"why it worked / didn't" factors. After each session `rule_lab.py` replays candidate rules on out-of-sample days; on Saturdays
+"why it worked / didn't" factors. After each session `rule_lab.py` replays candidate rules on out-of-sample days; on Fridays
 `weekly_review.py` sends a digest. The bot **recommends; you approve** at most one rule change a week, then bump `RULES_VERSION`. Time
 analysis is in minutes after the commodity day starts (15:30) and before the day's last alert (21:45).
 

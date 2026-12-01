@@ -34,7 +34,7 @@ A timer that fires at the wrong hour (for example because of a time-zone slip in
 | 21:45 | last possible new alert |
 | 23:00-23:15 | ⏳ square-off warning, then ⏰ square-off of anything still open |
 | ~23:25 | 🔚 "Commodity day ended - everything is squared off" + summary |
-| 23:45 / Saturday 11:00 | holiday notice (only before a holiday) / weekly review |
+| 23:45 / Friday 23:50 | holiday notice (only before a holiday) / weekly review |
 
 No start message within ~10 minutes of 15:30 or 21:30 = run the workflow by hand and check the timer. A failed or cancelled run sends
 "MCX bot … session FAILED or was CANCELLED". Each run's `monitor.log`, `paper_trades.csv`, `trade_results.csv` are under **Artifacts** (90 days); the
@@ -59,7 +59,7 @@ open trades wait in `state/positions.json`; one left over from an earlier day is
    `https://api.github.com/repos/IvanAjith/Indian_commodities_bot/actions/workflows/bot.yml/dispatches` with body `{"ref":"main"}` and headers
    `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: mcx-bot-timer`,
    `Content-Type: application/json`, at **15:30** and **21:30**. The session is chosen from the clock.
-3. Optional, same token: weekly review `…/weekly-review.yml/dispatches` Saturdays **11:00**; holiday notice `…/holiday-notice.yml/dispatches` daily **23:45**.
+3. Optional, same token: weekly review `…/weekly-review.yml/dispatches` Fridays **23:50**; holiday notice `…/holiday-notice.yml/dispatches` daily **23:45**.
 
 ## Limits to know
 
