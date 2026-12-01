@@ -543,6 +543,7 @@ INTRADAY_DEFAULT_TUNING = {"impulse_atr": 1.6, "min_atr15_pct": 0.12, "min_room_
 INTRADAY_PLAN_ATR = (1.0, 1.8, 3.0)                  # T1, T2, T3 underlying moves
 INTRADAY_PLAN_STOP_ATR = 1.2
 INTRADAY_PLAN_T1_MIN_PCT, INTRADAY_PLAN_T1_MAX_PCT = 6.0, 22.0     # keep T1 sensible whatever delta/range say
+INTRADAY_PLAN_T2_MAX_PCT, INTRADAY_PLAN_T3_MAX_PCT = 40.0, 70.0    # ... and T2/T3 too: a cheap option with a big range must not get absurd targets
 INTRADAY_PLAN_STOP_MIN_PCT, INTRADAY_PLAN_STOP_MAX_PCT = 10.0, 18.0
 INTRADAY_DEFAULT_DELTA = 0.5
 # A momentum trade that has not reached Target 1 this many minutes after entry is closed at the market (the idea was a move within the hour).

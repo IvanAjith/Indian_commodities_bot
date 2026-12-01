@@ -128,6 +128,10 @@ input (15% of the score), never a gate.** Calls are labelled with the strategies
 | **VWAP reclaim** | price spent most of the last 90 minutes on one side of VWAP, then closes twice on the other side with the 5-minute EMAs crossed and the 15-minute MACD turning - a trend change |
 | **Exhaustion fade** | a stretched move *against* the daily trend (Bollinger/RSI extreme, rejection bar) is faded *with* it: a rally in a daily downtrend becomes a put, a drop in a daily uptrend becomes a call |
 
+**Calls and puts alike.** Every strategy runs in both directions: a rising market gives a **call**, a falling market a **put** (a put is bought and
+managed exactly like a call - its premium rises when the market falls). The tests build the upside-down version of every designed market and require the
+engine to give the mirrored call with the same strategies and the same score, so the put side cannot silently lag the call side.
+
 **One score (0-100, alert at 70)** = 40% best strategy (+8 for each further one that agrees) + 15% multi-timeframe alignment (5/15/60-minute EMAs, VWAP side
 and slope) + 12% trend strength (ADX) + 10% volume (time-of-day adjusted) + 8% open interest + **15% daily trend** (agrees 90 / neutral 55 / against 25), minus
 10 when there is little room to the next daily level. A call **against** the daily trend must show more: a bigger breakout, and either two strategies agreeing
@@ -147,7 +151,7 @@ limit. These are reasoned starting points - **every feature of every call is jou
 
 **A plan sized for these moves.** The daily-trend calls use a fixed +15/+30/+50% target and -18% stop, which an ATM option would need a >1% crude move to
 reach - far more than a 20-60 minute move gives. Intraday calls size their targets and stop from the **current 15-minute range** through the option's delta
-(T1 about 1 range, T2 1.8, T3 3; stop 1.2 ranges), clamped to T1 6-22% and stop 10-18%, and they have a **time stop**: if Target 1 is not reached within
+(T1 about 1 range, T2 1.8, T3 3; stop 1.2 ranges), clamped to T1 6-22%, T2 at most 40%, T3 at most 70% and stop 10-18% (in practice T1 about +6%, T2 about +10%, T3 about +15-18%, stop -10%), and they have a **time stop**: if Target 1 is not reached within
 75 minutes, the trade is closed at the market (the idea was a move within the hour). The alert shows the sizing.
 
 Intraday calls are journalled with `strategy = intraday` and reported separately in the weekly review and the nightly note. A call against the daily trend is

@@ -206,6 +206,64 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn("<", lines)
 
 
+def mirror(rows, centre=100.0):
+    """The same market upside-down: every price p becomes 2*centre - p (high and low swap), volumes unchanged."""
+    return [[r[0], 2 * centre - r[1], 2 * centre - r[3], 2 * centre - r[2], 2 * centre - r[4], r[5]] for r in rows]
+
+
+FLIP = {"BULLISH": "BEARISH", "BEARISH": "BULLISH", "NEUTRAL": "NEUTRAL"}
+
+
+class PutSideTests(unittest.TestCase):
+    """Every strategy must work in BOTH directions: the upside-down market must give the upside-down call (same strategies, same score)."""
+
+    CASES = {
+        "breakout (counter-trend)": (lambda: scenario(BOUNCE), "BEARISH", 1.2, {}),
+        "pullback": (lambda: scenario(PULLBACK, prior=(92, 100), flat_at=100), "BULLISH", 1.2, {}),
+        "level break": (lambda: scenario(LEVEL, prior=(96, 100), flat_at=99.6, tail_vols=LEVEL_VOLS), "NEUTRAL", 1.3, {}),
+        "vwap reclaim": (lambda: scenario(RECLAIM, prior=(97, 96)), "NEUTRAL", 1.4, {}),
+        "exhaustion fade": (lambda: scenario(RALLY + REJECT, tail_vols=REJECT_VOLS), "BEARISH", 1.2, {}),
+    }
+
+    def test_each_strategy_has_an_identical_put_or_call_twin(self):
+        for name, (make, bias, vol, kw) in self.CASES.items():
+            rows = make()
+            up = intraday.evaluate("CRUDEOILM", rows, daily_bias=bias, volume_ratio=vol, oi_signal="flat")
+            down = intraday.evaluate("CRUDEOILM", mirror(rows), daily_bias=FLIP[bias], volume_ratio=vol, oi_signal="flat")
+            self.assertIsNotNone(up, name)
+            self.assertIsNotNone(down, f"{name}: the upside-down market gave no call")
+            self.assertEqual(down.bias, FLIP[up.bias], name)
+            self.assertEqual(sorted(down.triggers), sorted(up.triggers), name)
+            self.assertAlmostEqual(down.score, up.score, delta=1.0, msg=name)
+            self.assertEqual(down.counter_trend, up.counter_trend, name)
+
+    def test_open_interest_and_room_are_mirrored_too(self):
+        rows = scenario(BOUNCE)
+        up = intraday.evaluate("CRUDEOILM", rows, "BULLISH", 1.2, "short_covering", room_pct={"up": 0.1, "down": 3.0})
+        down = intraday.evaluate("CRUDEOILM", mirror(rows), "BEARISH", 1.2, "long_unwinding", room_pct={"up": 3.0, "down": 0.1})
+        self.assertAlmostEqual(up.score, down.score, delta=1.0)
+        self.assertTrue(up.stats["low_room"] and down.stats["low_room"])
+        # open interest against the PUT (a long build-up) vetoes it, exactly like short build-up vetoes a call
+        d = {}
+        self.assertIsNone(intraday.evaluate("CRUDEOILM", mirror(rows), "BEARISH", 1.2, "long_buildup", diag=d))
+        self.assertIn("open interest", d["text"])
+
+    def test_a_put_call_goes_all_the_way_to_a_put_idea_with_its_own_plan(self):
+        rows = mirror(scenario(BOUNCE))
+        sig = intraday.evaluate("CRUDEOILM", rows, daily_bias="BULLISH", volume_ratio=1.2, oi_signal="flat")
+        self.assertEqual(sig.bias, "BEARISH")
+        snap = MockDataProvider(seed=1).get_underlying_snapshot("CRUDEOILM")
+        res = ScreenResult(symbol="CRUDEOILM", bias=sig.bias, score=sig.score, spot=snap.spot, rsi_value=sig.rsi5, volume_ratio=1.2, oi_signal="flat",
+                           iv_pct=50.0, trigger_reasons=sig.reasons, notes="", trend={}, parts=dict(sig.stats))
+        idea = build_trade_idea(snap, res)
+        self.assertEqual(idea.option_type, "PE")
+        self.assertGreater(idea.target1, idea.entry)                       # a put is bought and sold like any option: premium up is profit
+        self.assertLess(idea.stoploss, idea.entry)
+        self.assertEqual(idea.context["strategy"] if "strategy" in idea.context else "intraday", "intraday")
+        self.assertIn("plan", idea.context)
+        self.assertGreater(idea.context["plan"]["delta"], 0.1)             # a put's delta is estimated as a positive number too
+
+
 class PlanTests(unittest.TestCase):
     def test_plan_is_sized_from_the_range_and_clamped(self):
         p = intraday.plan_percentages(entry=300.0, delta=0.5, atr15=20.0)         # crude-like: a 15-minute range of 20 is small next to a 300 premium
@@ -216,6 +274,12 @@ class PlanTests(unittest.TestCase):
         big = intraday.plan_percentages(entry=20.0, delta=0.6, atr15=3.0)         # a large range against a small premium: not clamped
         self.assertAlmostEqual(big["t1"], 0.6 * 3.0 / 20.0 * 100, places=1)
         self.assertLessEqual(big["sl"], config.INTRADAY_PLAN_STOP_MAX_PCT)
+        # a cheap option with a huge range (the put-side e2e case: premium 9.43, 15-minute range 38) must not get absurd targets
+        wild = intraday.plan_percentages(entry=9.43, delta=0.34, atr15=38.0)
+        self.assertEqual(wild["t1"], config.INTRADAY_PLAN_T1_MAX_PCT)
+        self.assertLessEqual(wild["t2"], max(config.INTRADAY_PLAN_T2_MAX_PCT, wild["t1"] * 1.2))
+        self.assertLessEqual(wild["t3"], max(config.INTRADAY_PLAN_T3_MAX_PCT, wild["t2"] * 1.15))
+        self.assertTrue(wild["t1"] < wild["t2"] < wild["t3"])
         # a nonsense delta falls back to the default instead of exploding
         self.assertEqual(intraday.plan_percentages(100.0, 0.0, 5.0), intraday.plan_percentages(100.0, config.INTRADAY_DEFAULT_DELTA, 5.0))
 

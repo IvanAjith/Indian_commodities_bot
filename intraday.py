@@ -474,7 +474,9 @@ def plan_percentages(entry: float, delta: float, atr15: float):
     k1, k2, k3 = config.INTRADAY_PLAN_ATR
     pct = lambda k: delta * k * atr15 / entry * 100.0
     t1 = _clamp(pct(k1), config.INTRADAY_PLAN_T1_MIN_PCT, config.INTRADAY_PLAN_T1_MAX_PCT)
-    t2 = max(pct(k2), t1 * 1.7)
-    t3 = max(pct(k3), t2 * 1.5)
+    t2 = min(max(pct(k2), t1 * 1.7), config.INTRADAY_PLAN_T2_MAX_PCT)
+    t2 = max(t2, t1 * 1.2)                                   # always a real step above T1, even when T1 is already near the cap
+    t3 = min(max(pct(k3), t2 * 1.5), config.INTRADAY_PLAN_T3_MAX_PCT)
+    t3 = max(t3, t2 * 1.15)
     sl = _clamp(pct(config.INTRADAY_PLAN_STOP_ATR), config.INTRADAY_PLAN_STOP_MIN_PCT, config.INTRADAY_PLAN_STOP_MAX_PCT)
     return {"t1": round(t1, 1), "t2": round(t2, 1), "t3": round(t3, 1), "sl": round(sl, 1)}
