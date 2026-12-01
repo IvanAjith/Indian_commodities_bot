@@ -180,5 +180,31 @@ class AlertableTests(unittest.TestCase):
         self.assertIsNone(main.chain_alertable(self.snap()))
 
 
+class ScoreboardTests(unittest.TestCase):
+    def result(self, bias, score, rsi, gap, oi="flat", vol=0.6):
+        from screener import ScreenResult
+        return ScreenResult(symbol="NATGASMINI", bias=bias, score=score, spot=319.0, rsi_value=rsi, volume_ratio=vol, oi_signal=oi,
+                            iv_pct=50.0, trigger_reasons=[], notes="", trend={"ema_gap_pct": gap},
+                            parts={"mom": 70.0, "vol": 30.0, "oi": 45.0})
+
+    def test_explains_a_bounce_inside_a_downtrend(self):
+        import main
+        text = "\n".join(main.scoreboard_lines([self.result("BEARISH", 52.0, 38.0, -1.8)], dormant={"GOLD": True}))
+        self.assertIn("favours a put", text)
+        self.assertIn("score 52 of the 70 needed", text)
+        self.assertIn("daily EMA9 below EMA20", text)
+        self.assertIn("bounce inside a downtrend gives no call", text)
+        self.assertIn("Skipped", text)
+        self.assertNotIn("<", text)                                                  # safe inside Telegram HTML
+
+    def test_neutral_and_dormant(self):
+        import main
+        neutral = "\n".join(main.scoreboard_lines([self.result("NEUTRAL", 40.0, 50.0, 0.2)]))
+        self.assertIn("no clean daily trend", neutral)
+        self.assertEqual(main.scoreboard_lines([]), [])
+        hidden = "\n".join(main.scoreboard_lines([self.result("BEARISH", 52.0, 38.0, -1.8)], dormant={"NATGASMINI": True}))
+        self.assertNotIn("NATGASMINI:", hidden)                                      # a name that cannot alert is not listed as a miss
+
+
 if __name__ == "__main__":
     unittest.main()

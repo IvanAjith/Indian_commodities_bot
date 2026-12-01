@@ -69,6 +69,33 @@ def chain_alertable(snap):
     return False
 
 
+def scoreboard_lines(results, dormant=()):
+    """Plain-language 'why no call?' lines for the latest scan: for each commodity that can alert, what the bot sees and what is missing.
+    `results` are screener.ScreenResult objects (all of them, neutral ones too). Pure text, safe for Telegram HTML (no angle brackets)."""
+    if not results:
+        return []
+    out = []
+    for r in sorted(results, key=lambda x: (-x.score, x.symbol)):
+        if r.symbol in dormant:
+            continue
+        gap = (r.trend or {}).get("ema_gap_pct")
+        gap_txt = f", daily EMA9 {'above' if gap > 0 else 'below'} EMA20 by {abs(gap):.1f}%" if gap is not None else ""
+        if r.bias == "NEUTRAL":
+            out.append(f"• {r.symbol}: no clean daily trend (RSI {r.rsi_value:.0f}{gap_txt}). A call needs RSI 55+ with EMA9 above EMA20; "
+                       f"a put needs RSI 45 or less with EMA9 below EMA20.")
+        else:
+            p = r.parts or {}
+            side = "call" if r.bias == "BULLISH" else "put"
+            out.append(f"• {r.symbol}: daily trend favours a {side} (RSI {r.rsi_value:.0f}{gap_txt}); score {r.score:.0f} of the {config.ALERT_SCORE:.0f} needed "
+                       f"(trend {p.get('mom', 0):.0f}, volume {p.get('vol', 0):.0f} = {r.volume_ratio:.1f}x usual, "
+                       f"open interest {p.get('oi', 0):.0f} = {str(r.oi_signal).replace('_', ' ')}).")
+    sk = sorted(set(dormant))
+    if sk:
+        out.append(f"Skipped (over the cost cap or not trading): {', '.join(sk)}.")
+    out.append("The bot follows the DAILY trend: a bounce inside a downtrend gives no call. A put also needs the 15-minute picture falling, a call rising.")
+    return out
+
+
 def fetch_all_snapshots(provider, chain_filter=None, skip=()):
     universe = provider.get_universe() if hasattr(provider, "get_universe") else _default_universe()
     if skip:
@@ -277,6 +304,11 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         return (f"Last scan started {started:%H:%M}, finished {done:%H:%M} "
                 f"({'just now' if mins == 0 else str(mins) + ' min ago'}).")
 
+    def _scoreboard_text() -> str:
+        lines = scoreboard_lines(state.get("scoreboard"), state.get("dormant", {}))
+        at = state.get("scoreboard_at")
+        return ("\n\n\U0001F4CA <b>Why no call? (scan at " + (at.strftime("%H:%M") if at else "?") + ")</b>\n" + "\n".join(lines)) if lines else ""
+
     def _status_text(_arg: str = "") -> str:
         now = dt.datetime.now()
         if not _in_market_hours(now):
@@ -298,7 +330,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             base += "Currently tracking active setups, still scanning for more."
         else:
             base += "No active signals. Scanning the market for potential moves."
-        return base
+        return base + _scoreboard_text()
 
     def _summary_text(_arg: str = "") -> str:
         now = dt.datetime.now()
@@ -1070,6 +1102,13 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             state["symbols_scanned"] = len(snapshots)
             snap_by_symbol = {s.symbol: s for s in snapshots}
             state["last_snap_by_symbol"] = snap_by_symbol
+            try:      # the scoreboard behind /comstatus and the 5-minute log line (never allowed to break a scan)
+                state["scoreboard"], state["scoreboard_at"] = [screen_symbol(s) for s in snapshots], now
+                if time.time() - state.get("board_logged", 0) > 300:
+                    state["board_logged"] = time.time()
+                    print(f"[monitor] {now:%H:%M} scoreboard:\n  " + "\n  ".join(scoreboard_lines(state["scoreboard"], state["dormant"])))
+            except Exception as exc:
+                print(f"[monitor] scoreboard unavailable: {exc}")
             _regime_check()
             # Rank ALL qualifying symbols (not just the top N): suppressed / already-alerted names must
             # not use up the per-scan slots, or new symbols could never surface. The per-scan cap
