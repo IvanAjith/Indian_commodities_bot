@@ -95,7 +95,7 @@ def b_cost(r):
 
 
 DIMENSIONS = [
-    ("Score", b_score), ("Entry time", b_time), ("Commodity", lambda r: r.get("symbol", "?")), ("Session", lambda r: jr.session_of(r)),
+    ("Score", b_score), ("Entry time", b_time), ("Strategy", lambda r: {"intraday": "intraday momentum"}.get(r.get("strategy"), "daily trend")), ("Commodity", lambda r: r.get("symbol", "?")), ("Session", lambda r: jr.session_of(r)),
     ("Direction", lambda r: r.get("option_type", "?")), ("Volume", b_volume), ("Open interest", b_oi),
     ("Cost per lot", b_cost),
     ("Strike type", lambda r: "cheaper (reasoned) strike" if r.get("variant") == "reasoned_strike" else ("index regime (silent test)" if r.get("variant") == "index_regime" else "at the money")),

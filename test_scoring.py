@@ -193,7 +193,7 @@ class ScoreboardTests(unittest.TestCase):
         self.assertIn("favours a put", text)
         self.assertIn("score 52 of the 70 needed", text)
         self.assertIn("daily EMA9 below EMA20", text)
-        self.assertIn("bounce inside a downtrend gives no call", text)
+        self.assertIn("Intraday-momentum calls can go", text)
         self.assertIn("Skipped", text)
         self.assertNotIn("<", text)                                                  # safe inside Telegram HTML
 

@@ -106,6 +106,17 @@ with the direction, 20% volume, 10% IV (off, a constant 7 points).
 - Repeat alerts on a commodity: earlier call closed, 30 minutes apart, ≤ 3 per day, a different strike after a profit.
 - The NSE bot's stretched-RSI penalty and continuation bonus are **off** (one day of NSE stock data); the rule lab tests them.
 
+## Intraday momentum calls (a second source of calls)
+The daily-trend score only buys calls in a daily uptrend and puts in a daily downtrend, so a bounce inside a downtrend (crude and natural gas on 1 Dec)
+can never produce a call. `intraday.py` reads the **5-minute candles** of the underlying and gives a call (or put) when the market is clearly moving that way
+right now, whatever the daily trend says. A call needs **all** of: 5-minute and 15-minute EMA9 on the right side of EMA20 and price on the right side of the
+day's VWAP; a move of at least 1.5× the usual 15-minute range off the last 90 minutes' low/high (**2×** when it goes against the daily trend); a fresh break of
+the last hour's high/low; no blow-off (the last 30 minutes at most 3× the usual range, RSI not extreme); volume at least 0.8× normal by this time of day; open
+interest not pointing the other way; and a score of 70. These alerts say **⚡ INTRADAY MOMENTUM call** (and **COUNTER-TREND** against the daily trend), show no
+probability estimate, are journalled with `strategy = intraday`, and are reported separately in the weekly review and the nightly note. Same plan, caps and
+liquidity checks as the daily-trend calls. `/comstatus` shows, per commodity, why there is no call and how close the intraday check was. A counter-trend call
+is faster and riskier by nature - treat the first weeks as evidence-gathering. Settings: `INTRADAY_*` in `config.py` (`INTRADAY_MOMENTUM_ENABLED = False` turns it off).
+
 ## Scan only what can alert
 Only the names that can pass your caps are scanned between full scans. Every 20th scan (and the first) checks all of them; a commodity is "alertable"
 if some strike passes the per-lot cost/loss cap and the liquidity minimum. The others are skipped until the next full scan, which means fewer API calls,

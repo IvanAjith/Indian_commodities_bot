@@ -22,7 +22,7 @@ import time
 
 import config
 from data_fetcher import get_provider
-from screener import rank_universe, watchlist_candidates, needs_option_chain, screen_symbol
+from screener import rank_universe, watchlist_candidates, needs_option_chain, screen_symbol, ScreenResult
 from strategy import pick_reasoned_strike, build_trade_idea, _pick_strike, max_cost_per_lot
 from paper_trader import PaperTradingAccount
 from telegram_notifier import (
@@ -31,6 +31,7 @@ from telegram_notifier import (
 )
 import backtest as bt
 import gates
+import intraday
 import isolation
 import market_calendar as mc
 
@@ -69,7 +70,7 @@ def chain_alertable(snap):
     return False
 
 
-def scoreboard_lines(results, dormant=()):
+def scoreboard_lines(results, dormant=(), intraday_notes=None):
     """Plain-language 'why no call?' lines for the latest scan: for each commodity that can alert, what the bot sees and what is missing.
     `results` are screener.ScreenResult objects (all of them, neutral ones too). Pure text, safe for Telegram HTML (no angle brackets)."""
     if not results:
@@ -89,10 +90,14 @@ def scoreboard_lines(results, dormant=()):
             out.append(f"• {r.symbol}: daily trend favours a {side} (RSI {r.rsi_value:.0f}{gap_txt}); score {r.score:.0f} of the {config.ALERT_SCORE:.0f} needed "
                        f"(trend {p.get('mom', 0):.0f}, volume {p.get('vol', 0):.0f} = {r.volume_ratio:.1f}x usual, "
                        f"open interest {p.get('oi', 0):.0f} = {str(r.oi_signal).replace('_', ' ')}).")
+        note = (intraday_notes or {}).get(r.symbol)
+        if note:
+            out.append(f"    ⚡ intraday momentum: {note}.")
     sk = sorted(set(dormant))
     if sk:
         out.append(f"Skipped (over the cost cap or not trading): {', '.join(sk)}.")
-    out.append("The bot follows the DAILY trend: a bounce inside a downtrend gives no call. A put also needs the 15-minute picture falling, a call rising.")
+    out.append("Daily-trend calls follow the daily trend (a put also needs the 15-minute picture falling, a call rising). Intraday-momentum calls can go "
+               "with a bounce or a drop against it, with a higher bar.")
     return out
 
 
@@ -305,7 +310,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 f"({'just now' if mins == 0 else str(mins) + ' min ago'}).")
 
     def _scoreboard_text() -> str:
-        lines = scoreboard_lines(state.get("scoreboard"), state.get("dormant", {}))
+        lines = scoreboard_lines(state.get("scoreboard"), state.get("dormant", {}), state.get("intraday_notes"))
         at = state.get("scoreboard_at")
         return ("\n\n\U0001F4CA <b>Why no call? (scan at " + (at.strftime("%H:%M") if at else "?") + ")</b>\n" + "\n".join(lines)) if lines else ""
 
@@ -599,6 +604,52 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         if r.bias == "BEARISH":
             move = -move
         return move <= -limit
+
+    def _is_intraday(r) -> bool:
+        return (getattr(r, "parts", None) or {}).get("strategy") == "intraday"
+
+    def _intraday_candidates(snapshots, ranked_daily, snap_by_symbol, now):
+        """INTRADAY MOMENTUM calls (see intraday.py): a second source of candidates, independent of the daily trend. Returns ScreenResult-shaped objects
+        that go through the same alert loop (block rules, strike choice, cost cap, liquidity). Never raises: any problem just means no intraday call."""
+        out = []
+        if not config.INTRADAY_MOMENTUM_ENABLED or not hasattr(provider, "get_candles_5m"):
+            return out
+        if config.NO_ALERTS_AFTER and now.strftime("%H:%M") >= config.NO_ALERTS_AFTER:
+            return out          # no new alerts any more: do not spend API calls on candles
+        board = {r.symbol: r for r in (state.get("scoreboard") or [])}
+        daily_calls = {(r.symbol, r.bias) for r in ranked_daily if r.score >= config.ALERT_SCORE}
+        for snap in list(snapshots):
+            sym = snap.symbol
+            if sym in state["dormant"]:
+                continue
+            try:
+                base = board.get(sym)
+                rows5 = provider.get_candles_5m(sym)
+                if not rows5:
+                    continue
+                diag = {}
+                sig = intraday.evaluate(sym, rows5, daily_bias=base.bias if base else "NEUTRAL",
+                                        volume_ratio=base.volume_ratio if base else 1.0, oi_signal=base.oi_signal if base else "unknown", diag=diag)
+                state.setdefault("intraday_notes", {})[sym] = diag.get("text", "")
+                if sig is None or (sym, sig.bias) in daily_calls:
+                    continue        # nothing intraday, or the daily-trend call in the same direction already covers it
+                if not snap.option_chain and hasattr(provider, "get_snapshots"):
+                    fresh = provider.get_snapshots([(sym, True)])      # strike choice needs the option chain: fetch it for this one commodity
+                    if fresh:
+                        snap = fresh[0]
+                        snap_by_symbol[sym] = snap
+                if not snap.option_chain:
+                    continue
+                parts = {"strategy": "intraday", **sig.stats}
+                out.append(ScreenResult(symbol=sym, bias=sig.bias, score=sig.score, spot=snap.spot, rsi_value=sig.rsi5,
+                                        volume_ratio=round(float(sig.stats.get("volume_ratio", 1.0)), 2), oi_signal=str(sig.stats.get("oi_signal", "unknown")),
+                                        iv_pct=50.0, trigger_reasons=list(sig.reasons), notes="intraday momentum",
+                                        trend=dict(base.trend) if base else {}, parts=parts))
+                print(f"[monitor] {now:%H:%M} - intraday momentum candidate: {sym} {'call' if sig.bias == 'BULLISH' else 'put'} "
+                      f"(score {sig.score:.0f}{', counter-trend' if sig.counter_trend else ''}, impulse {sig.impulse_atr:.1f}x range).")
+            except Exception as exc:
+                print(f"[monitor] intraday check for {sym} skipped: {exc}")
+        return out
 
     def _in_early_window(now: dt.datetime) -> bool:
         """True during the first config.EARLY_WINDOW_MINUTES minutes of the commodity day (counted from the first session's open)."""
@@ -1115,6 +1166,9 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             # (TOP_N_SIGNALS_PER_DAY) is applied below, after filtering.
             ranked = rank_universe(snapshots, top_n=10**6)
             state["last_scan_at"] = now
+            intraday_calls = _intraday_candidates(snapshots, ranked, snap_by_symbol, now)
+            if intraday_calls:
+                ranked = sorted(ranked + intraday_calls, key=lambda r: r.score, reverse=True)
 
             # Lighter-weight heads-up alerts for setups building but not yet
             # strong enough to be a full buy signal (see screener.watchlist_candidates).
@@ -1192,10 +1246,10 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             new_ideas = []
             after_cutoff = bool(config.NO_ALERTS_AFTER) and now.strftime("%H:%M") >= config.NO_ALERTS_AFTER
             for r in ranked:                      # best score first
-                if r.score < config.ALERT_SCORE or after_cutoff:
+                if r.score < (config.INTRADAY_ALERT_SCORE if _is_intraday(r) else config.ALERT_SCORE) or after_cutoff:
                     _track_silently(r)            # below the alert score, or too late in the day: no alert,
                     continue                      # paper-traded quietly for the journal only
-                if _against_day_move(r):
+                if (not _is_intraday(r)) and _against_day_move(r):      # (an intraday call IS a move with the market right now: it has its own checks)
                     tag = (r.symbol, "against the day's move", today.isoformat())
                     if tag not in state["suppressed_logged"]:
                         state["suppressed_logged"].add(tag)
@@ -1267,7 +1321,10 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 idea.context["intraday"] = _intraday_context(idea.symbol)
                 # Common-sense checks (config "Calls must make sense"): the call must not fight the 15-minute picture, and the opening hour
                 # is not allowed to produce a burst of calls. A rejected call is tracked silently so the journal and lab can judge the rule.
-                why_not = gates.intraday_disagreement(idea.context["intraday"], idea.option_type)
+                if _is_intraday(r):
+                    idea.context["strategy"] = "intraday_momentum"      # labelled in the alert, tagged in the journal
+                    idea.win_probability = 0.0                           # the daily-score "estimate" does not apply to it
+                why_not = "" if _is_intraday(r) else gates.intraday_disagreement(idea.context["intraday"], idea.option_type)
                 if why_not:
                     tag = (r.symbol, "intraday", today.isoformat(), now.strftime("%H"))
                     if tag not in state["suppressed_logged"]:

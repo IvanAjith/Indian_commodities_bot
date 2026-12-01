@@ -124,6 +124,7 @@ def facts(pos) -> dict:
         "symbol": pos.symbol, "option_type": pos.option_type, "strike": pos.strike, "expiry": pos.expiry,
         "is_index": bool(ctx.get("is_index")), "manual": bool(ctx.get("manual")),
         "alerted": not getattr(pos, "shadow", False),
+        "strategy": "intraday" if ctx.get("strategy") == "intraday_momentum" else "daily_trend",
         "variant": ctx.get("variant"), "strike_pick": ctx.get("strike_pick"),
         "score_parts": ctx.get("score_parts"), "rules_version": ctx.get("rules_version"),
         "intraday": ctx.get("intraday"), "trend_daily": ctx.get("trend_daily"),

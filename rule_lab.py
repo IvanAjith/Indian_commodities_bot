@@ -381,6 +381,21 @@ def daily_markdown(rows, day, journal_dir=None):
     return "\n".join(L)
 
 
+def intraday_line(irows, day):
+    """One line on the INTRADAY MOMENTUM calls (kept out of the daily-rule replays, which assume a daily-trend score)."""
+    if not irows:
+        return ""
+    today = [r for r in irows if r.get("date") == day]
+    both = (f"{len(irows)} trades in all" if len(irows) != len(today) else "")
+    if not today:
+        return f"Intraday momentum: no trades today ({both})."
+    sm = wr.stats(today)
+    alerted = [r for r in today if r.get("alerted")]
+    ct = sum(1 for r in today if (r.get("score_parts") or {}).get("counter_trend"))
+    return (f"Intraday momentum: {len(today)} trades today ({len(alerted)} alerted, {ct} counter-trend), {sm['wins']} wins, "
+            f"{sum(1 for r in today if r.get('t1_reached'))} reached T1, {money(sm['tot_a'])}" + (f" - {both}" if both else "") + ".")
+
+
 def telegram_note(rows, day, journal_dir=None):
     today = [r for r in rows if r.get("date") == day]
     live = _summ(today, _alert_set(today))
@@ -428,6 +443,14 @@ def main():
         print("[rule_lab] the journal is empty - nothing to learn from yet.")
         return 0
     day = args.date or max(r.get("date", "") for r in rows)
+    irows = [r for r in rows if r.get("strategy") == "intraday"]
+    rows = [r for r in rows if r.get("strategy") != "intraday"]      # the daily-rule replays assume a daily-trend score
+    if not rows:      # only intraday trades so far: nothing for the daily-rule lab to replay
+        if args.telegram and irows and getattr(config, "NIGHTLY_LEARNING_TELEGRAM", True):
+            from telegram_notifier import send_telegram_message
+            send_telegram_message("\U0001F9EA Nightly learning: no daily-trend trades today.\n" + intraday_line(irows, day))
+        print("[rule_lab] no daily-trend trades - skipping the daily-rule replay.")
+        return 0
     out = os.path.join(args.journal_dir, "lab")
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, f"{day}.md"), "w") as fh:
@@ -437,7 +460,9 @@ def main():
     print(f"[rule_lab] wrote {out}/{day}.md and candidates.md ({len(rows)} trades)")
     if args.telegram and getattr(config, "NIGHTLY_LEARNING_TELEGRAM", True):
         from telegram_notifier import send_telegram_message
-        send_telegram_message(telegram_note(rows, day, args.journal_dir))
+        note = telegram_note(rows, day, args.journal_dir) if rows else "\U0001F9EA Nightly learning: no daily-trend trades today."
+        extra = intraday_line(irows, day)
+        send_telegram_message(note + ("\n" + extra if extra else ""))
     return 0
 
 

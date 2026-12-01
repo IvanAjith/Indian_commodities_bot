@@ -506,3 +506,22 @@ REQUIRE_INTRADAY_AGREE = True
 #    block a genuinely good call, so quality is judged by the checks above and by the score, not by a quota.
 EARLY_WINDOW_MINUTES = 60
 EARLY_MAX_ALERTS = None
+
+
+# ---------------------------------------------------------------------------
+# Intraday momentum - a second source of calls (added 1 Dec 2026, see intraday.py)
+# ---------------------------------------------------------------------------
+# The daily-trend score only gives a call in the direction of the DAILY trend, so a bounce inside a downtrend can never produce one. Intraday momentum
+# reads the 5-minute picture and gives a call (or put) when the market is clearly moving that way right now, whatever the daily trend says. Its alerts are
+# labelled "INTRADAY MOMENTUM" (and "COUNTER-TREND" against the daily trend), are journalled with strategy = "intraday", and are reported separately in the
+# weekly review. Same trade plan, caps and gates as the daily-trend calls so the two can be compared fairly.
+INTRADAY_MOMENTUM_ENABLED = True
+INTRADAY_ALERT_SCORE = 70.0
+INTRADAY_IMPULSE_ATR = 1.5            # the move off the 90-minute low/high, in units of the usual 15-minute range, with the daily trend
+INTRADAY_IMPULSE_ATR_COUNTER = 2.0    # ... and against it (a counter-trend call must show more)
+INTRADAY_MAX_SPIKE_ATR = 3.0          # never chase a blow-off: the last 30 minutes may move at most this many 'usual 15-minute ranges'
+INTRADAY_MAX_VWAP_ATR = 7.0           # ... and price stays within this many ranges of the day's average (VWAP lags, so a healthy trend drifts away from it)
+INTRADAY_RSI_MAX = 80                 # 5-minute RSI limit (calls: at most this; puts: at least 100 minus this)
+INTRADAY_MIN_VOLUME_RATIO = 0.8       # time-of-day-adjusted volume must be at least this
+INTRADAY_MIN_CANDLES_TODAY = 6        # at least 30 minutes of today's 5-minute candles
+INTRADAY_CANDLE_REFRESH_SECONDS = 60  # the 5-minute candles are re-read at most this often per commodity

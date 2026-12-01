@@ -686,6 +686,28 @@ class AngelOneDataProvider:
                 print(f"[angelone] intraday context for {symbol} unavailable: {exc}")
             return None
 
+    def get_candles_5m(self, symbol: str, is_index: bool = True):
+        """The underlying future's 5-minute candles for the last few days ([[timestamp, o, h, l, c, volume], ...]) for the intraday-momentum signal.
+        Cached for config.INTRADAY_CANDLE_REFRESH_SECONDS per commodity; None if they cannot be read (the signal then simply does not fire)."""
+        cache = self.__dict__.setdefault("_c5_cache", {})
+        hit = cache.get(symbol)
+        if hit and time.time() - hit[0] < config.INTRADAY_CANDLE_REFRESH_SECONDS:
+            return hit[1]
+        rows = None
+        try:
+            fut = self._find_equity_or_index_token(symbol)
+            now = dt.datetime.now()
+            params = {"exchange": EXCHANGE, "symboltoken": fut["token"], "interval": "FIVE_MINUTE",
+                      "fromdate": (now - dt.timedelta(days=4)).strftime("%Y-%m-%d 09:00"), "todate": now.strftime("%Y-%m-%d %H:%M")}
+            resp = _throttled_candle_call(self.smart_api.getCandleData, params)
+            rows = (resp.get("data", []) if resp else []) or None
+        except Exception as exc:
+            STATS["c5_fail"] = STATS.get("c5_fail", 0) + 1
+            if STATS["c5_fail"] <= 3:
+                print(f"[angelone] 5-minute candles for {symbol} unavailable: {exc}")
+        cache[symbol] = (time.time(), rows)
+        return rows
+
     def traded_today(self):
         """True/False: does the first commodity have a daily candle dated today (i.e. MCX is actually trading)? None if it
         cannot be determined (the caller then carries on - this check must never block a real trading day)."""

@@ -74,8 +74,18 @@ def format_signal_message(idea) -> str:
     strike_line = (cheaper + "\U0001F9ED Strike chosen because: " + "; ".join(pick) + "\n\n") if pick else ""
     t3_line = (f"\U0001F3AF Target 3: ₹{idea.target3:.2f}\n"
                if getattr(idea, "n_targets", 3) >= 3 else "")
+    ctx = getattr(idea, "context", None) or {}
+    # the 55-88% "estimate" is a stretch of the DAILY-trend score; it means nothing for an intraday-momentum call, so none is shown
+    prob_line = ("" if ctx.get("strategy") == "intraday_momentum" else
+                 f"\U0001F4C8 Est. success probability: {idea.win_probability:.0f}% <i>(heuristic, not a guarantee)</i>\n")
+    label = ""
+    if ctx.get("strategy") == "intraday_momentum":
+        counter = (ctx.get("score_parts") or {}).get("counter_trend")
+        label = ("⚡ <b>INTRADAY MOMENTUM call</b>" + (" - <b>COUNTER-TREND</b> (against the daily trend: a faster, riskier trade)" if counter else "")
+                 + "\n<i>Based on the last 90 minutes of price, not the daily trend.</i>\n")
     return (
         f"\U0001F6A8\U0001F6A8 <b>ENTRY ALERT - BUY NOW</b> \U0001F6A8\U0001F6A8\n"
+        f"{label}"
         f"\U0001F7E2 BUY {idea.symbol} {expiry_short} {fmt_strike(idea.strike)} {idea.option_type} "
         f"at ₹{idea.entry:.2f}\n"
         f"⏰ {_now_str()}\n\n"
@@ -87,8 +97,7 @@ def format_signal_message(idea) -> str:
         f"max loss at SL ≈ ₹{(idea.entry - idea.stoploss) * idea.lot_size:,.0f} per lot "
         f"(₹{idea.entry * idea.lot_size * (config.STOPLOSS_PCT + 2 * config.PAPER_SLIPPAGE_PCT) / 100:,.0f} worst case with slippage)\n\n"
         f"\U0001F4CA Score: {idea.score:.0f}/100\n"
-        f"\U0001F4C8 Est. success probability: {idea.win_probability:.0f}% "
-        f"<i>(heuristic, not a guarantee)</i>\n\n"
+        f"{prob_line}\n"
         f"\U0001F4A1 Why: {reasons}\n\n"
         f"{intraday_line}"
         f"{strike_line}"
