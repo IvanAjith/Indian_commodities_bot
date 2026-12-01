@@ -339,10 +339,12 @@ class AngelOneDataProvider:
             return {}
         rows = self._market_data(EXCHANGE, list(dict.fromkeys(wanted.values())))
         out = {}
+        self.last_ranges = {}          # {key: (day high, day low)} of the same quote, for the spike check (PaperTradingAccount.observe_range)
         for key, token in wanted.items():
             row = rows.get(token)
             if row and row.get("ltp"):
                 out[key] = float(row["ltp"])
+                self.last_ranges[key] = (float(row.get("high", 0) or 0), float(row.get("low", 0) or 0))
         return out
 
     # -- daily history -----------------------------------------------------
@@ -573,6 +575,8 @@ class AngelOneDataProvider:
                 iv=iv_map.get((strike, option_type), 0.0),
                 volume=int(row.get("tradeVolume", 0) or 0),
                 lot_size=self._lot(symbol, inst),   # from the instrument master, adjusted by config.LOT_MULTIPLIER
+                day_high=float(row.get("high", 0) or 0),
+                day_low=float(row.get("low", 0) or 0),
             ))
         return quotes
 

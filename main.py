@@ -951,10 +951,15 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             return
         try:
             prices = provider.quick_prices({(p.symbol, p.strike, p.option_type, p.expiry) for p in live})
+            ranges = getattr(provider, "last_ranges", {}) or {}
             for p in live:
-                ltp = prices.get((p.symbol, p.strike, p.option_type, p.expiry))
+                key = (p.symbol, p.strike, p.option_type, p.expiry)
+                ltp = prices.get(key)
                 if ltp:
-                    account.mark_to_market(p.symbol, p.option_type, p.strike, ltp)
+                    if key in ranges:
+                        account.observe_range(p, *ranges[key])
+                    if p.status != "CLOSED":
+                        account.mark_to_market(p.symbol, p.option_type, p.strike, ltp)
         except Exception as exc:   # never let the fast check disturb the session
             print(f"[quick] price check failed (not fatal): {exc}")
 
@@ -1468,7 +1473,9 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                         continue
                     leg = find_leg(snap, pos)
                     if leg:
-                        account.mark_to_market(pos.symbol, pos.option_type, pos.strike, leg.ltp)
+                        account.observe_range(pos, leg.day_high, leg.day_low)          # a spike between two checks counts (targets/stops are resting orders)
+                        if pos.status != "CLOSED":
+                            account.mark_to_market(pos.symbol, pos.option_type, pos.strike, leg.ltp)
                 _trade_watch(snap_by_symbol, now)       # judge the open calls (silent while they are working)
                 print(f"[paper] running summary: {account.summary()}")
 

@@ -32,6 +32,8 @@ class OptionQuote:
     volume: int
     lot_size: int = 1   # units per lot (e.g. CRUDEOIL 100 barrels). P&L = price move x lots x lot_size
     oi_base: str = "session"   # what oi_change_pct is measured against: "prev_close" (yesterday's last reading) or "session" (the bot's first reading today)
+    day_high: float = 0.0      # the option's high / low traded price of the day so far (from the quote): a NEW high between two polls reveals a spike the polls missed
+    day_low: float = 0.0
 
 
 @dataclass

@@ -82,6 +82,8 @@ class PaperPosition:
     t1_price: float = 0.0        # price seen when Target 1 was first reached (for the "sell all at T1" comparison)
     peak_price: float = 0.0      # highest premium seen while the trade was open (to show what was given back)
     t1_alerted: bool = False    # True once the "Target 1 reached" alert has been sent
+    seen_high: float = 0.0       # the option's day high / low as last seen: a NEW extreme between two price checks is a spike the checks missed
+    seen_low: float = 0.0
     watch_state: str = ""        # trade watch: "", "FAVORING", "WATCH" or "EXIT" (see tradewatch.py)
     watch_health: float = 0.0    # latest health score 0-100
     watch_msg_at: float = 0.0    # when the last WATCH message was sent (epoch seconds)
@@ -486,11 +488,70 @@ class PaperTradingAccount:
             closed += 1
         return closed
 
-    def _fill(self, pos: PaperPosition, level: str, lots: int, price: float):
+    def observe_range(self, pos: PaperPosition, day_high: float, day_low: float):
+        """Catch what the price checks miss. Every quote carries the option's day high and day low; if the day HIGH has risen since we last looked, a new
+        high was printed in between - even if the price has already fallen back - and a limit order resting at a target would have filled (the same for a
+        new LOW and a resting stop). The first sighting only records the baseline. Never books anything from a high or low that was already there."""
+        if pos.status == "CLOSED" or pos.lots_remaining <= 0 or not day_high or not day_low:
+            return
+        if pos.seen_high <= 0:
+            pos.seen_high, pos.seen_low = float(day_high), float(day_low)
+            return
+        new_high = float(day_high) if day_high > pos.seen_high else None
+        new_low = float(day_low) if day_low < pos.seen_low else None
+        pos.seen_high, pos.seen_low = max(pos.seen_high, float(day_high)), min(pos.seen_low, float(day_low))
+        if new_high is not None:
+            pos.peak_price = max(pos.peak_price, new_high)
+        if new_low is not None:
+            pos.trough_price = new_low if pos.trough_price <= 0 else min(pos.trough_price, new_low)
+        if new_high is not None or new_low is not None:
+            self.apply_range(pos, new_high, new_low)
+
+    def apply_range(self, pos: PaperPosition, high, low):
+        """Book what resting orders would have done in a price RANGE: a stop fills at the stop price when the LOW reaches it (checked first - when a range holds
+        both a stop and a target the order is unknown, so the cautious one wins), then the targets in order fill at their own price (a resting limit order,
+        no slippage) when the HIGH reaches them. Mirrors mark_to_market's housekeeping (Target 1 alert, stop to cost, trail after Target 2)."""
+        if pos.status == "CLOSED" or pos.lots_remaining <= 0:
+            return
+        if low is not None and low <= pos.stoploss:
+            self._fill(pos, "SL", pos.lots_remaining, pos.stoploss)
+            return
+        if high is None:
+            return
+        levels = (("T1", pos.target1), ("T2", pos.target2), ("T3", pos.target3))[:pos.n_targets]
+        for level, target_price in levels:
+            if level in pos.booked_levels:
+                continue
+            if high < target_price:
+                break
+            if level == "T1" and not pos.t1_alerted:
+                pos.t1_alerted, pos.t1_price = True, target_price
+                pos.t1_at = dt.datetime.now().isoformat(timespec="seconds")
+                if config.MOVE_SL_TO_COST_AFTER_T1:
+                    pos.stoploss = max(pos.stoploss, pos.entry)
+                if self.on_t1 and not pos.shadow:
+                    try:
+                        self.on_t1(pos, target_price)
+                    except Exception as exc:
+                        print(f"[paper_trader] on_t1 callback failed (not fatal): {exc}")
+            lots_here = min(pos.lots_by_level.get(level, 0), pos.lots_remaining)
+            if lots_here > 0:
+                self._fill(pos, level, lots_here, target_price, slippage=False)
+                pos.booked_levels.add(level)
+                if level == "T2" and pos.n_targets >= 3 and config.TRAIL_SL_TO_T1_AFTER_T2:
+                    pos.stoploss = max(pos.stoploss, pos.target1)
+            if pos.status == "CLOSED":
+                return
+
+    def _fill(self, pos: PaperPosition, level: str, lots: int, price: float, slippage: bool = True):
         # Selling: you hit the bid, so assume the exit fills slightly BELOW the
         # quoted price (same slippage % as entry). Targets/stoploss triggers
         # were already decided on the quoted price before this point.
-        price = round(price * (1 - config.PAPER_SLIPPAGE_PCT / 100), 2)
+        # (slippage=False: a resting LIMIT order at a target fills at the target itself.)
+        if slippage:
+            price = round(price * (1 - config.PAPER_SLIPPAGE_PCT / 100), 2)
+        else:
+            price = round(price, 2)
         pnl = round((price - pos.entry) * lots * pos.lot_size, 2)
         fill = Fill(
             symbol=pos.symbol, option_type=pos.option_type, strike=pos.strike,

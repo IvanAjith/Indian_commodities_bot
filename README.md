@@ -158,6 +158,16 @@ Intraday calls are journalled with `strategy = intraday` and reported separately
 faster and riskier by nature - treat the first weeks as evidence-gathering. All settings are `INTRADAY_*` in `config.py` (`INTRADAY_MOMENTUM_ENABLED = False`
 turns the engine off).
 
+## Targets and stops are resting orders (spikes between checks count)
+The bot reads prices every 10-15 seconds, and a spike that lasts a few seconds can fall between two reads. On 1 Dec the CRUDEOILM 7950 CE touched about
+₹370.7 - above Target 3 (₹368.81) - while the bot only ever saw ₹367.00, so Target 3 was not booked (a real limit order would have filled). Every quote also
+carries the option's **day high and day low**; if the day high has risen since the last look, a new high was printed in between, even if the price has since fallen
+back. The paper account therefore books **what resting orders would have done**: a target the new high reached fills at **its own price** (a limit order,
+no slippage), in order, with the usual stop-to-cost after Target 1 and trail after Target 2; a stop reached by a new low fills at the stop (with slippage).
+If one range holds both a stop and a target, the cautious order (the stop) wins. The first sighting only records a baseline, so a high that was already
+there before the trade is never counted. No extra API calls are needed. Limits: it relies on the quote's `high`/`low` fields (verify them in
+`diagnose_angelone.py` output for an option), and it cannot know the order of events inside one range.
+
 ## Trade watch - is the move still favouring an open call?
 An alert is only the entry. `tradewatch.py` re-judges every open **alerted** call on crude mini / gas mini once a minute, on the same 5-minute picture the
 engine uses, in the direction of the trade (a put is judged on a falling market). It speaks only when something is wrong:
