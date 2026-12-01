@@ -84,6 +84,7 @@ def make_provider(scale):
     p._history_cache, p._history_cache_max_age = {}, 3600
     p._iv_cache, p._universe_cache, p._scale_cache = {}, None, {}
     p.watch_contracts, p._oi_state, p._oi_dirty = set(), None, False
+    p._oi_close, p._oi_close_dirty, p._vol_profile, p.oi_stats = None, False, {}, {"prev_close": 0, "session": 0}
     api = FakeApi(master, {"fut": 5830.0})
     api.near_token = p._fut_index["CRUDEOIL"][0]["token"]
     p.smart_api = api
@@ -92,10 +93,17 @@ def make_provider(scale):
 
 class MCXProviderTests(unittest.TestCase):
     def setUp(self):
+        import os, tempfile
+        self._cwd = os.getcwd()
+        os.chdir(tempfile.mkdtemp())            # the provider writes state/ and cache files into the current folder
+        self.addCleanup(os.chdir, self._cwd)
         ap._last_call_at[0] = 0
         ap.MIN_SECONDS_BETWEEN_CALLS = 0
         ap.CANDLE_MIN_GAP = 0
         config.INCLUDE_MINI_CONTRACTS = True
+        self.addCleanup(setattr, config, "VOLUME_TIME_ADJUST", config.VOLUME_TIME_ADJUST)
+        self.addCleanup(setattr, config, "INCLUDE_MINI_CONTRACTS", config.INCLUDE_MINI_CONTRACTS)
+        config.VOLUME_TIME_ADJUST = False      # these tests do not feed 15-minute candles
 
     def test_only_mcx_rows_are_indexed(self):
         p, _ = make_provider(100)

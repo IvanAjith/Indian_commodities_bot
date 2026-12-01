@@ -44,3 +44,6 @@ trade_results.csv.*.bak
 
 # local journal output (the real journal lives on the journal-data branch)
 journal/
+
+# local copy of the hand-over / OI baseline files (the real ones live on the journal-data branch)
+state/

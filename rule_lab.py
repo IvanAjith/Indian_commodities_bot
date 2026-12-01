@@ -29,6 +29,7 @@ import config
 import screener
 import weekly_review as wr
 import journal as jr
+import gates
 
 MIN_OOS_ALERTS = 30
 # Days whose volume factor was unreliable (the 4-hour cached daily candle): usable for the in-sample story only.
@@ -236,6 +237,8 @@ def _alert_set(rows, cand=None):
             continue
         if moved_pct(r) <= -(getattr(config, "BLOCK_AGAINST_DAY_MOVE_PCT", None) or 1e9):
             continue          # the live rule: no alert while the stock/index moves against the trade today
+        if not gates.intraday_agrees(r.get("intraday"), r.get("option_type")):
+            continue          # the live rule: the 15-minute picture must not contradict the trade (fails open without data)
         key = (r.get("date"), jr.session_of(r), r.get("symbol"))
         if key not in picked or (r.get("entry_clock") or "") < (rows[picked[key]].get("entry_clock") or ""):
             picked[key] = i

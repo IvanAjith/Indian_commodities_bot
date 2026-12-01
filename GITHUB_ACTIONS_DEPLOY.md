@@ -38,7 +38,7 @@ A timer that fires at the wrong hour (for example because of a time-zone slip in
 
 No start message within ~10 minutes of 15:30 or 21:30 = run the workflow by hand and check the timer. A failed or cancelled run sends
 "MCX bot … session FAILED or was CANCELLED". Each run's `monitor.log`, `paper_trades.csv`, `trade_results.csv` are under **Artifacts** (90 days); the
-journal, lab reports and `state/positions.json` (the hand-over) are on this repo's `journal-data` branch (created by the first run). Do not edit
+journal, lab reports and `state/` (`positions.json` the evening-to-night hand-over, `oi_close.json` yesterday's open-interest readings) are on this repo's `journal-data` branch (created by the first run). Do not edit
 or delete that file between the evening and night jobs.
 
 ## Free-minute budget

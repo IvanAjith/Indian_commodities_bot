@@ -173,6 +173,10 @@ class AngelOneDataProvider:
         self.watch_contracts = set()  # {(symbol, strike, option_type, expiry)} of trades we hold
         self._oi_state = None
         self._oi_dirty = False
+        self._oi_close = None          # {"YYYY-MM-DD": {token: last OI reading that day}} - the day-over-day baseline (state/oi_close.json)
+        self._oi_close_dirty = False
+        self._vol_profile = {}         # {symbol: (fetched_at, [per-day cumulative volume curves] or None)}
+        self.oi_stats = {"prev_close": 0, "session": 0}
 
     # -- instrument master -------------------------------------------------
     def _load_instrument_master(self) -> list:
@@ -457,10 +461,36 @@ class AngelOneDataProvider:
         except Exception:
             return {}
 
-    def _oi_change_pct(self, token: str, current_oi: int, cache_file: str = "angelone_oi_history.json") -> float:
-        """SmartAPI's quote gives only today's current OI, so we diff against the bot's first reading of the day (a simple
-        stand-in for 'OI buildup since the start')."""
+    OI_CLOSE_FILE = "state/oi_close.json"
+
+    def _load_oi_close(self):
+        if self._oi_close is None:
+            self._oi_close = {}
+            try:
+                with open(self.OI_CLOSE_FILE) as f:
+                    self._oi_close = json.load(f).get("days", {})
+            except Exception:
+                self._oi_close = {}
+        return self._oi_close
+
+    def _oi_change_pct(self, token: str, current_oi: int, cache_file: str = "angelone_oi_history.json"):
+        """Open-interest change in % and what it is measured against: (pct, "prev_close" | "session").
+
+        Preferred baseline: YESTERDAY's last reading of this contract (saved by the previous day's sessions in state/oi_close.json), so the build-up of
+        the whole day - including the MCX morning this bot does not watch - counts. A contract the bot did not read yesterday (the at-the-money strikes
+        move) falls back to the bot's first reading of today, which is weaker early in the session."""
         today = dt.date.today().isoformat()
+        days = self._load_oi_close()
+        # remember this reading as today's latest (becomes tomorrow's baseline)
+        days.setdefault(today, {})[token] = current_oi
+        self._oi_close_dirty = True
+        prev_dates = sorted(d for d in days if d < today)
+        for d in reversed(prev_dates):
+            base = days[d].get(token)
+            if base:
+                self.oi_stats["prev_close"] += 1
+                return round((current_oi - base) / base * 100, 2), "prev_close"
+        # fallback: the bot's first reading today
         if self._oi_state is None:
             self._oi_state = {}
             if os.path.exists(cache_file):
@@ -475,20 +505,32 @@ class AngelOneDataProvider:
             day_entry[token] = current_oi
             first_oi = current_oi
             self._oi_dirty = True
+        self.oi_stats["session"] += 1
         if not first_oi:
-            return 0.0
-        return round((current_oi - first_oi) / first_oi * 100, 2)
+            return 0.0, "session"
+        return round((current_oi - first_oi) / first_oi * 100, 2), "session"
 
     def flush_oi_baseline(self, cache_file: str = "angelone_oi_history.json"):
-        if not self._oi_dirty or self._oi_state is None:
-            return
-        self._oi_state = {k: v for k, v in sorted(self._oi_state.items())[-2:]}
-        try:
-            with open(cache_file, "w") as f:
-                json.dump(self._oi_state, f)
-        except Exception as exc:
-            print(f"[angelone] could not save OI baseline (not fatal): {exc}")
-        self._oi_dirty = False
+        if self._oi_dirty and self._oi_state is not None:
+            self._oi_state = {k: v for k, v in sorted(self._oi_state.items())[-2:]}
+            try:
+                with open(cache_file, "w") as f:
+                    json.dump(self._oi_state, f)
+            except Exception as exc:
+                print(f"[angelone] could not save OI baseline (not fatal): {exc}")
+            self._oi_dirty = False
+        if self._oi_close_dirty and self._oi_close is not None:
+            keep = dict(sorted(self._oi_close.items())[-4:])       # today + the last three days
+            self._oi_close = keep
+            try:
+                os.makedirs(os.path.dirname(self.OI_CLOSE_FILE), exist_ok=True)
+                tmp = self.OI_CLOSE_FILE + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump({"days": keep}, f)
+                os.replace(tmp, self.OI_CLOSE_FILE)
+            except Exception as exc:
+                print(f"[angelone] could not save the day-over-day OI baseline (not fatal): {exc}")
+            self._oi_close_dirty = False
 
     # -- option chain helpers --------------------------------------------
     def _pick_near_atm(self, symbol: str, is_index: bool, spot: float, strikes_each_side: int = None):
@@ -518,6 +560,7 @@ class AngelOneDataProvider:
             strike = self._raw_strike(inst) / scale
             option_type = "CE" if inst["symbol"].upper().endswith("CE") else "PE"
             current_oi = int(row.get("opnInterest", 0) or 0)
+            oi_pct, oi_base = self._oi_change_pct(inst["token"], current_oi)
             quotes.append(OptionQuote(
                 symbol=symbol,
                 expiry=inst.get("expiry") or expiry,
@@ -525,7 +568,8 @@ class AngelOneDataProvider:
                 option_type=option_type,
                 ltp=float(row.get("ltp", 0)),
                 oi=current_oi,
-                oi_change_pct=self._oi_change_pct(inst["token"], current_oi),
+                oi_change_pct=oi_pct,
+                oi_base=oi_base,
                 iv=iv_map.get((strike, option_type), 0.0),
                 volume=int(row.get("tradeVolume", 0) or 0),
                 lot_size=self._lot(symbol, inst),   # from the instrument master, adjusted by config.LOT_MULTIPLIER
@@ -696,6 +740,96 @@ class AngelOneDataProvider:
     def stats(self) -> dict:
         return dict(STATS)
 
+    # -- time-of-day volume profile ----------------------------------------
+    @staticmethod
+    def _minutes(ts: str) -> int:
+        """'2026-11-30T15:30:00+05:30' -> minute of the day (15*60+30)."""
+        return int(ts[11:13]) * 60 + int(ts[14:16])
+
+    @classmethod
+    def curves_from_candles(cls, rows: list, today: str, min_days: int = 5):
+        """Turn 15-minute candles [[timestamp, o, h, l, c, volume], ...] into one cumulative-volume curve per COMPLETE earlier day.
+        A curve is [(minute_of_day, share_of_that_day's_volume_traded_by_then), ...] starting at (first candle start, 0.0).
+        Today's partial day and days that look short (holidays, half sessions) are dropped. Returns a list of curves, or None if fewer than
+        `min_days` usable days exist (the caller then keeps the plain volume ratio)."""
+        by_day = {}
+        for r in rows:
+            try:
+                by_day.setdefault(str(r[0])[:10], []).append((cls._minutes(str(r[0])), float(r[5] or 0)))
+            except (TypeError, ValueError, IndexError):
+                continue
+        days = {d: sorted(c) for d, c in by_day.items() if d < today}
+        if not days:
+            return None
+        totals = {d: sum(v for _, v in c) for d, c in days.items()}
+        counts = {d: len(c) for d, c in days.items()}
+        med_total = sorted(totals.values())[len(totals) // 2]
+        med_count = sorted(counts.values())[len(counts) // 2]
+        curves = []
+        for d, c in days.items():
+            if totals[d] <= 0 or totals[d] < 0.5 * med_total or counts[d] < 0.8 * med_count:
+                continue
+            cum, curve = 0.0, [(c[0][0], 0.0)]
+            for start, vol in c:
+                cum += vol
+                curve.append((start + 15, cum / totals[d]))
+            curves.append(curve)
+        return curves if len(curves) >= min_days else None
+
+    @staticmethod
+    def share_at(curves: list, minute: float) -> float:
+        """Median over the days of the share of the day's volume traded by `minute` (linear between candle ends)."""
+        vals = []
+        for curve in curves:
+            if minute <= curve[0][0]:
+                vals.append(0.0)
+            elif minute >= curve[-1][0]:
+                vals.append(1.0)
+            else:
+                for (m0, s0), (m1, s1) in zip(curve, curve[1:]):
+                    if m0 <= minute <= m1:
+                        vals.append(s0 + (s1 - s0) * (minute - m0) / (m1 - m0) if m1 > m0 else s1)
+                        break
+        vals.sort()
+        return vals[len(vals) // 2] if vals else 1.0
+
+    def _volume_curves(self, symbol: str):
+        """Learned curves for a commodity (cached; a failure is cached for 30 minutes so a broken call is not repeated every scan)."""
+        hit = self._vol_profile.get(symbol)
+        if hit and (hit[1] is not None or time.time() - hit[0] < 1800) and (time.time() - hit[0] < 8 * 3600):
+            return hit[1]
+        curves = None
+        try:
+            fut = self._find_equity_or_index_token(symbol)
+            now = dt.datetime.now()
+            params = {"exchange": EXCHANGE, "symboltoken": fut["token"], "interval": "FIFTEEN_MINUTE",
+                      "fromdate": (now - dt.timedelta(days=config.VOLUME_PROFILE_DAYS * 2)).strftime("%Y-%m-%d 09:00"),
+                      "todate": now.strftime("%Y-%m-%d %H:%M")}
+            resp = _throttled_candle_call(self.smart_api.getCandleData, params)
+            curves = self.curves_from_candles(resp.get("data", []) if resp else [], now.date().isoformat(),
+                                              config.VOLUME_PROFILE_MIN_DAYS)
+            if curves is None:    # a young contract may have too few days: try the nearer one (the shape of a day is the same)
+                futs = self._live_futures(symbol)
+                if futs and futs[0]["token"] != fut["token"]:
+                    params["symboltoken"] = futs[0]["token"]
+                    resp = _throttled_candle_call(self.smart_api.getCandleData, params)
+                    curves = self.curves_from_candles(resp.get("data", []) if resp else [], now.date().isoformat(),
+                                                      config.VOLUME_PROFILE_MIN_DAYS)
+        except Exception as exc:
+            print(f"[angelone] volume profile for {symbol} unavailable ({exc}) - keeping the plain volume ratio")
+        self._vol_profile[symbol] = (time.time(), curves)
+        return curves
+
+    def volume_share(self, symbol: str, now: dt.datetime = None):
+        """Share (0-1) of a normal day's volume usually traded by now for this commodity, or None if no profile could be learned."""
+        if not config.VOLUME_TIME_ADJUST:
+            return None
+        curves = self._volume_curves(symbol)
+        if not curves:
+            return None
+        now = now or dt.datetime.now()
+        return self.share_at(curves, now.hour * 60 + now.minute + now.second / 60)
+
     # -- snapshots ---------------------------------------------------------
     def preload(self):
         """Download the daily history for every commodity in today's universe, so the first scan is quick. Safe to call
@@ -707,6 +841,12 @@ class AngelOneDataProvider:
             except Exception:
                 pass
         self._prefetch_histories(jobs)
+        if config.VOLUME_TIME_ADJUST:
+            ok, missing = [], []
+            for sym, _ in self.get_universe():
+                (ok if self._volume_curves(sym) else missing).append(sym)
+            print(f"[angelone] time-of-day volume profile learned for {len(ok)} commodities"
+                  + (f"; plain volume ratio kept for {', '.join(missing)}" if missing else ""))
 
     def get_snapshots(self, universe: list, chain_filter=None) -> list:
         """Fast path: snapshots for the whole universe using batched quote calls. Commodities that fail are skipped, not fatal.
@@ -801,8 +941,7 @@ class AngelOneDataProvider:
             vols = vols.iloc[:-1]
         return float(vols["CH_TOT_TRADED_QTY"].tail(20).mean())
 
-    @staticmethod
-    def _make_snapshot(symbol, spot, history, option_chain, live_volume=0) -> UnderlyingSnapshot:
+    def _make_snapshot(self, symbol, spot, history, option_chain, live_volume=0) -> UnderlyingSnapshot:
         # Today's volume: the LIVE traded volume from the quote when available (the daily candle is cached for hours).
         cached_volume = int(history["CH_TOT_TRADED_QTY"].iloc[-1]) if not history.empty else 0
         return UnderlyingSnapshot(
@@ -813,6 +952,7 @@ class AngelOneDataProvider:
             avg_20d_volume=AngelOneDataProvider._avg_prior_volume(history),
             history=history,
             option_chain=option_chain,
+            volume_share=self.volume_share(symbol),
         )
 
     def get_underlying_snapshot(self, symbol: str, is_index: bool = True) -> UnderlyingSnapshot:

@@ -103,11 +103,12 @@ jobs:
         run: |
           rm -rf /tmp/jdata
           if git clone --quiet --depth 1 --branch journal-data "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /tmp/jdata 2>/dev/null \
-             && [ -f /tmp/jdata/state/positions.json ]; then
-            mkdir -p state && cp /tmp/jdata/state/positions.json state/positions.json
-            echo "Restored handed-over positions: $(python3 -c "import json; print(len(json.load(open('state/positions.json'))['positions']))")"
+             && [ -d /tmp/jdata/state ]; then
+            mkdir -p state && cp -r /tmp/jdata/state/. state/
+            echo "Restored state files: $(ls state | tr '\n' ' ')"
+            [ -f state/positions.json ] && echo "Handed-over positions: $(python3 -c "import json; print(len(json.load(open('state/positions.json'))['positions']))")"
           else
-            echo "No positions to pick up (first session, or nothing was open)."
+            echo "No saved state (first session, or nothing was saved)."
           fi
       - name: Run bot until session end
         if: steps.guard.outputs.go == 'true'
@@ -146,8 +147,8 @@ jobs:
             git add -A && git commit -q -m "Start journal"
             cd -
           fi
-          if [ -f state/positions.json ]; then
-            mkdir -p /tmp/jdata/state && cp state/positions.json /tmp/jdata/state/positions.json
+          if [ -d state ]; then
+            mkdir -p /tmp/jdata/state && cp -r state/. /tmp/jdata/state/    # positions.json (hand-over) and oi_close.json (day-over-day OI baseline)
           fi
           if [ -d journal ]; then
             python save_journal.py journal /tmp/jdata/journal

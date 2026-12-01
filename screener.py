@@ -62,57 +62,59 @@ def _momentum_score(closes: pd.Series) -> tuple[float, str, float]:
     return score, bias, float(r)
 
 
-def _day_share(now=None) -> float:
-    """Share of a normal day's volume usually traded by this IST time (config.VOLUME_DAY_PROFILE), 0..1."""
-    import datetime as _dt
-    now = now or _dt.datetime.now()
-    cur = now.hour * 60 + now.minute
-    pts = [(int(t[:2]) * 60 + int(t[3:]), f) for t, f in config.VOLUME_DAY_PROFILE]
-    if cur <= pts[0][0]:
-        return pts[0][1]
-    for (t0, f0), (t1, f1) in zip(pts, pts[1:]):
-        if cur <= t1:
-            return f0 + (f1 - f0) * (cur - t0) / (t1 - t0)
-    return pts[-1][1]
-
-
-def _volume_score(day_volume: int, avg_20d: float, now=None) -> tuple[float, float]:
+def _volume_score(day_volume: int, avg_20d: float, share=None) -> tuple:
+    """(score 0-100, ratio, raw ratio). With config.VOLUME_TIME_ADJUST and a learned `share` (the fraction of a normal day's volume usually traded
+    by now, see AngelOneDataProvider.volume_share) the ratio compares today's volume SO FAR with what is usual BY THIS TIME OF DAY; otherwise it is the
+    plain volume / 20-day average. The adjusted ratio is capped (config.VOLUME_RATIO_CAP) and the share has a floor, so it can never be inflated."""
     if avg_20d <= 0:
-        return 50.0, 1.0
-    if getattr(config, "VOLUME_TIME_ADJUST", False):
-        share = max(_day_share(now), config.VOLUME_PROFILE_MIN_SHARE)
-        ratio = day_volume / (avg_20d * share)
+        return 50.0, 1.0, 1.0
+    raw = day_volume / avg_20d
+    if getattr(config, "VOLUME_TIME_ADJUST", False) and share:
+        ratio = day_volume / (avg_20d * max(share, config.VOLUME_PROFILE_MIN_SHARE))
+        ratio = min(ratio, config.VOLUME_RATIO_CAP)
     else:
-        ratio = day_volume / avg_20d
+        ratio = raw
     score = min(100.0, max(0.0, (ratio - 1) * 60 + 40))
-    return score, ratio
+    return score, ratio, raw
 
 
-def _oi_signal(snapshot: UnderlyingSnapshot, bias_hint: str) -> tuple[str, float]:
+def _oi_signal(snapshot: UnderlyingSnapshot, bias_hint: str) -> tuple:
+    """(signal, points, info). info = {"oi_change_pct", "oi_base"} of the at-the-money leg the signal came from (for the journal)."""
+    sig, pts, info = _oi_signal_inner(snapshot, bias_hint)
+    return sig, pts, info
+
+
+def _oi_signal_inner(snapshot: UnderlyingSnapshot, bias_hint: str) -> tuple:
     # Use ATM strike OI change as a proxy for "where the crowd is positioned".
     if not snapshot.option_chain:
-        return "unknown", OI_SCORE_UNKNOWN
+        return "unknown", OI_SCORE_UNKNOWN, {}
     atm = min(snapshot.option_chain, key=lambda q: abs(q.strike - snapshot.spot))
     same_strike_legs = [q for q in snapshot.option_chain if q.strike == atm.strike]
     ce = next((q for q in same_strike_legs if q.option_type == "CE"), None)
     pe = next((q for q in same_strike_legs if q.option_type == "PE"), None)
     price_up = snapshot.spot >= snapshot.prev_close
 
-    if ce and ce.oi_change_pct >= config.MIN_OI_CHANGE_PCT and price_up:
-        sig, pts = "long_buildup", OI_SCORE_MAX
-    elif pe and pe.oi_change_pct >= config.MIN_OI_CHANGE_PCT and not price_up:
-        sig, pts = "short_buildup", OI_SCORE_MAX
-    elif ce and ce.oi_change_pct <= -config.MIN_OI_CHANGE_PCT and not price_up:
-        sig, pts = "long_unwinding", 55.0
-    elif pe and pe.oi_change_pct <= -config.MIN_OI_CHANGE_PCT and price_up:
-        sig, pts = "short_covering", 55.0
+    def thr(q):   # a whole day's change (vs yesterday's last reading) needs a bigger move than a few hours' change (vs the first reading today)
+        return config.MIN_OI_CHANGE_PCT_PREV_CLOSE if getattr(q, "oi_base", "session") == "prev_close" else config.MIN_OI_CHANGE_PCT
+
+    def info_of(q):
+        return {"oi_change_pct": round(float(q.oi_change_pct), 2), "oi_base": getattr(q, "oi_base", "session")} if q else {}
+
+    if ce and ce.oi_change_pct >= thr(ce) and price_up:
+        sig, pts, info = "long_buildup", OI_SCORE_MAX, info_of(ce)
+    elif pe and pe.oi_change_pct >= thr(pe) and not price_up:
+        sig, pts, info = "short_buildup", OI_SCORE_MAX, info_of(pe)
+    elif ce and ce.oi_change_pct <= -thr(ce) and not price_up:
+        sig, pts, info = "long_unwinding", 55.0, info_of(ce)
+    elif pe and pe.oi_change_pct <= -thr(pe) and price_up:
+        sig, pts, info = "short_covering", 55.0, info_of(pe)
     else:
-        return "flat", 45.0
+        return "flat", 45.0, info_of(ce or pe)
     # The OI points only count when the OI agrees with the trade (a bullish setup with put build-up, or a bearish one with
     # call build-up, no longer earns the full credit).
     if getattr(config, "OI_DIRECTION_AWARE", False) and not oi_agrees(sig, bias_hint) and bias_hint in ("BULLISH", "BEARISH"):
-        return sig, 45.0
-    return sig, pts
+        return sig, 45.0, info
+    return sig, pts, info
 
 
 def oi_agrees(oi_signal: str, bias: str) -> bool:
@@ -150,8 +152,9 @@ def screen_symbol(snapshot: UnderlyingSnapshot) -> ScreenResult:
     )).dropna()
 
     mom_score, bias, r = _momentum_score(closes)
-    vol_score, vol_ratio = _volume_score(snapshot.day_volume, snapshot.avg_20d_volume)
-    oi_sig, oi_score = _oi_signal(snapshot, bias)
+    share = getattr(snapshot, "volume_share", None)
+    vol_score, vol_ratio, vol_raw = _volume_score(snapshot.day_volume, snapshot.avg_20d_volume, share)
+    oi_sig, oi_score, oi_info = _oi_signal(snapshot, bias)
 
     ivs = pd.Series([q.iv for q in snapshot.option_chain if q.iv])
     atm_iv = ivs.mean() if not ivs.empty else 0.0
@@ -172,7 +175,8 @@ def screen_symbol(snapshot: UnderlyingSnapshot) -> ScreenResult:
     if bias in ("BULLISH", "BEARISH"):
         trigger_reasons = trig.collect_triggers(snapshot.history, bullish=(bias == "BULLISH"))
         if vol_ratio >= config.MIN_VOLUME_SPIKE_RATIO:
-            trigger_reasons.append(f"volume {vol_ratio:.1f}x the 20-day average")
+            trigger_reasons.append(f"volume {vol_ratio:.1f}x the usual for this time of day" if (share and config.VOLUME_TIME_ADJUST)
+                                   else f"volume {vol_ratio:.1f}x the 20-day average")
         if oi_sig in ("long_buildup", "short_buildup") and (oi_agrees(oi_sig, bias) or not config.OI_DIRECTION_AWARE):
             trigger_reasons.append(f"options OI shows {oi_sig.replace('_', ' ')}")
         elif oi_sig in ("long_buildup", "short_buildup", "long_unwinding", "short_covering") and config.OI_DIRECTION_AWARE:
@@ -225,7 +229,8 @@ def screen_symbol(snapshot: UnderlyingSnapshot) -> ScreenResult:
         notes="; ".join(notes) if notes else "clean setup",
         trend=trend,
         parts={"mom": round(float(mom_score), 2), "vol": round(float(vol_score), 2), "oi": float(oi_score),
-               "iv": float(iv_score), "penalty": applied_penalty, "bonus": applied_bonus},
+               "iv": float(iv_score), "penalty": applied_penalty, "bonus": applied_bonus,
+               "vol_ratio_raw": round(float(vol_raw), 2), "vol_share": (round(float(share), 3) if share else None), **oi_info},
     )
 
 

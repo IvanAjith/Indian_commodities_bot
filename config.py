@@ -117,7 +117,8 @@ STRIKE_OFFSET = 0
 MIN_VOLUME_SPIKE_RATIO = 1.5     # today's volume vs 20-day average
 RSI_BULLISH_MIN = 55
 RSI_BEARISH_MAX = 45
-MIN_OI_CHANGE_PCT = 8.0          # % OI change to count as "buildup"
+MIN_OI_CHANGE_PCT = 8.0          # % OI change to count as "buildup" when measured from the bot's first reading in the session (fallback)
+MIN_OI_CHANGE_PCT_PREV_CLOSE = 15.0   # the same, when measured against YESTERDAY's last reading (a whole day's build-up is bigger than a few hours')
 IV_PERCENTILE_LOOKBACK_DAYS = 252
 
 TOP_N_SIGNALS_PER_DAY = 5        # (legacy default used by rank_universe; the real limits are the settings below)
@@ -296,13 +297,17 @@ TELEGRAM_CHAT_ID = ""     # intentionally blank - set MCX_TELEGRAM_CHAT_ID inste
 # The screener compares today's traded volume with the 20-day average. The bot now uses the LIVE traded volume from the
 # quote on every scan (before, it used a daily candle cached for 4 hours, which made morning scores too low and caused a
 # burst of alerts when the cache refreshed).
-# Optional (OFF by default): compare with the volume that is usual BY THIS TIME OF DAY instead of a full day's average,
-# so morning and afternoon signals are treated fairly. Turn on only after reviewing the journal.
-VOLUME_TIME_ADJUST = False
-# Share of a normal day's volume traded by each IST time (rough profile - NOT calibrated for MCX; keep VOLUME_TIME_ADJUST off, used when VOLUME_TIME_ADJUST is on).
+# Time-of-day volume (commodity bot, 1 Dec 2026): compare today's volume with what is usual BY THIS TIME OF DAY (learned per commodity from the last VOLUME_PROFILE_DAYS days of 15-minute candles,
+# which include the whole MCX day from 09:00) instead of a whole day's average. Without this, a normal day looked weak at 16:00 because only about
+# half of it had traded. If the profile cannot be built for a commodity (too few days, no volume), that commodity keeps the plain ratio.
+VOLUME_TIME_ADJUST = True
+VOLUME_PROFILE_DAYS = 10
+VOLUME_PROFILE_MIN_DAYS = 5
+# (VOLUME_DAY_PROFILE below is the old static NSE profile - no longer used for the score.)
 VOLUME_DAY_PROFILE = [("09:15", 0.00), ("09:30", 0.12), ("10:15", 0.25), ("11:15", 0.38), ("12:15", 0.50),
                       ("13:15", 0.60), ("14:15", 0.72), ("15:00", 0.88), ("15:30", 1.00)]
-VOLUME_PROFILE_MIN_SHARE = 0.10    # never divide by less than this share (avoids huge ratios in the first minutes)
+VOLUME_PROFILE_MIN_SHARE = 0.20    # never divide by less than this share
+VOLUME_RATIO_CAP = 3.0             # the adjusted ratio is capped, so a tiny expected share can never inflate a score
 
 # ---------------------------------------------------------------------------
 # Reasoned strike choice (added 26 Nov 2026)
@@ -371,7 +376,7 @@ CONTINUATION_MIN_MOVE_PCT = 2.0
 # ---------------------------------------------------------------------------
 # RULES_VERSION is stamped on every journal row, so the nightly rule lab knows which rules produced each score.
 # Change it ONLY when the live scoring rules change (after a weekly-meeting decision).
-RULES_VERSION = "mcx-v1-2026-11-30"
+RULES_VERSION = "mcx-v2-2026-12-01"   # v2: time-of-day volume ratio, day-over-day OI baseline, intraday-agreement gate
 # Cap on silent paper trades per day (the lower 60-64.9 band adds trades; this keeps quote traffic bounded).
 SILENT_MAX_PER_DAY = 80
 # After each session the bot writes a nightly learning report (journal/lab/) and sends a short note to Telegram.
@@ -475,3 +480,16 @@ def day_open() -> str:
 def day_last_cutoff() -> str:
     """The latest time any session still gives a NEW alert."""
     return max(s["no_alerts_after"] for s in SESSIONS.values())
+
+
+# ---------------------------------------------------------------------------
+# Calls must make sense, not just clear the score (added 1 Dec 2026 with the time-of-day volume)
+# ---------------------------------------------------------------------------
+# 1. The 15-minute trend and the price's side of the day's average (VWAP) must AGREE with the trade (a call needs EMA9 above EMA20 and price above
+#    VWAP; a put the reverse). A daily-bearish put while the market is climbing is rejected. Fails OPEN: if the 15-minute data cannot be read, this
+#    gate does not block. A rejected call is tracked silently so the journal and the rule lab can see what it would have done.
+REQUIRE_INTRADAY_AGREE = True
+# 2. At most EARLY_MAX_ALERTS alerts in the first EARLY_WINDOW_MINUTES of the commodity day (from the first session's open); extra signals are tracked
+#    silently. Protects against a burst of calls right at the start while volumes and open interest are still settling.
+EARLY_WINDOW_MINUTES = 60
+EARLY_MAX_ALERTS = 2

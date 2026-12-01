@@ -85,9 +85,19 @@ contract's are stitched in (back-adjusted, no calendar-spread gap). The first da
 
 ## How a signal is decided
 
-Unchanged from the NSE bot. Each commodity gets a 0-100 **score**: 40% momentum (daily RSI > 55 with EMA9 above EMA20 → bullish; RSI < 45
-with EMA9 below → bearish), 30% option open-interest buildup that **agrees** with the direction, 20% live volume vs the 20-day average,
-10% IV (off, constant).
+Same engine as the NSE bot, with three commodity-specific changes (rules version `mcx-v2`, 1 Dec 2026). Each commodity gets a 0-100 **score**:
+40% momentum (daily RSI > 55 with EMA9 above EMA20 → bullish; RSI < 45 with EMA9 below → bearish), 30% option open-interest buildup that **agrees**
+with the direction, 20% volume, 10% IV (off, a constant 7 points).
+
+- **Volume is compared with what is usual by this time of day.** The bot runs only from 15:30, but MCX trades from 09:00, so by 16:00 about a fifth of a
+  normal day's volume has already traded. At the start of each session it learns, per commodity, from the last ~10 days of 15-minute candles what share
+  of a day's volume is usually done by each time, and compares today's volume (which includes the morning) with that. The ratio is capped at 3× and the
+  share has a floor, so it cannot inflate a score. If the profile cannot be built for a commodity, that commodity keeps the plain ratio.
+- **Open-interest build-up is measured against yesterday's last reading** (saved by the night session in `state/oi_close.json`), so the morning's build-up
+  counts, with a 15% threshold (8% when it falls back to the bot's first reading today, as on the first day or for a strike not seen yesterday).
+- **Calls must make sense, not just clear the score.** A call also needs the 15-minute picture to agree (call: EMA9 above EMA20 *and* price above the
+  day's VWAP; put: the reverse) - it fails open if that data cannot be read - and at most **2 alerts in the first hour** of the commodity day. A call that
+  is rejected is tracked silently, so the journal and the rule lab show what the rule did.
 
 - **70+** → full entry alert; **65-69.9 and rising** → one 👀 heads-up per commodity; **60-69.9** → paper-traded silently for learning.
 - Loss cap ₹4,000 and cost cap ₹35,000 per lot, else a cheaper strike (≤ 2 strikes from ATM) or the signal is skipped.

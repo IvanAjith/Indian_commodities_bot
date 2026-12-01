@@ -31,6 +31,7 @@ class OptionQuote:
     iv: float
     volume: int
     lot_size: int = 1   # units per lot (e.g. CRUDEOIL 100 barrels). P&L = price move x lots x lot_size
+    oi_base: str = "session"   # what oi_change_pct is measured against: "prev_close" (yesterday's last reading) or "session" (the bot's first reading today)
 
 
 @dataclass
@@ -42,6 +43,7 @@ class UnderlyingSnapshot:
     avg_20d_volume: float
     history: pd.DataFrame = field(default_factory=pd.DataFrame)  # OHLC, daily
     option_chain: list = field(default_factory=list)  # list[OptionQuote]
+    volume_share: Optional[float] = None   # share of a normal day's volume usually traded by now (learned from 15-minute candles); None = unknown
     held_quotes: list = field(default_factory=list)   # quotes for contracts we HOLD that are outside the
                                                       # near-the-money window (so exits/targets still work)
 

@@ -30,6 +30,7 @@ from telegram_notifier import (
     format_watchlist_message, commands_help_text, format_eod_check_message, format_handover_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
 )
 import backtest as bt
+import gates
 import isolation
 import market_calendar as mc
 
@@ -229,7 +230,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         "day_log": _fresh_day_log(), "watchlisted_today": set(),
         "eod_warned_today": set(), "last_snap_by_symbol": {},
         "scans": 0, "symbols_scanned": 0, "scan_secs": [], "suppressed_logged": set(),
-        "alerts_sent_today": 0, "daily_cap_hit": False, "skipped_budget": {}, "shadow_symbols": set(), "shadow_cheaper": set(), "silent_count": 0, "last_scan_done_at": None, "preloaded": False,
+        "alerts_sent_today": 0, "early_alerts": 0, "daily_cap_hit": False, "skipped_budget": {}, "shadow_symbols": set(), "shadow_cheaper": set(), "silent_count": 0, "last_scan_done_at": None, "preloaded": False,
         "alerts_by_symbol": {s.strip().upper(): 1 for s in (already_alerted or []) if s.strip()}, "closed_checked": not skip_if_closed,
         "watchlist_score_history": {},  # {(symbol, bias): last-seen score} -
                                         # used to only alert when a setup is
@@ -543,6 +544,12 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         if r.bias == "BEARISH":
             move = -move
         return move <= -limit
+
+    def _in_early_window(now: dt.datetime) -> bool:
+        """True during the first config.EARLY_WINDOW_MINUTES minutes of the commodity day (counted from the first session's open)."""
+        o = config.day_open()
+        mins = now.hour * 60 + now.minute - (int(o[:2]) * 60 + int(o[3:]))
+        return 0 <= mins < config.EARLY_WINDOW_MINUTES
 
     def _illiquid(symbol: str, strike: float, option_type: str) -> bool:
         """True if this option shows almost no trading (volume / open interest under config.MIN_OPTION_*): its quote is not a real price."""
@@ -905,7 +912,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 state["signaled_directions_today"] = set()
                 state["suppressed_logged"] = set()
                 state["alerts_by_symbol"] = {}
-                state["alerts_sent_today"], state["shadow_symbols"] = 0, set()
+                state["alerts_sent_today"], state["shadow_symbols"], state["early_alerts"] = 0, set(), 0
                 state["shadow_cheaper"] = set()
                 state["silent_count"] = 0
                 state["daily_cap_hit"], state["skipped_budget"] = False, {}
@@ -1172,6 +1179,26 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                     continue   # (a repeat call on the same contract after a LOSS is allowed - see _alert_block_reason)
                 idea.context["entry_clock"] = now.strftime("%H:%M")
                 idea.context["intraday"] = _intraday_context(idea.symbol)
+                # Common-sense checks (config "Calls must make sense"): the call must not fight the 15-minute picture, and the opening hour
+                # is not allowed to produce a burst of calls. A rejected call is tracked silently so the journal and lab can judge the rule.
+                why_not = gates.intraday_disagreement(idea.context["intraday"], idea.option_type)
+                if why_not:
+                    tag = (r.symbol, "intraday", today.isoformat(), now.strftime("%H"))
+                    if tag not in state["suppressed_logged"]:
+                        state["suppressed_logged"].add(tag)
+                        print(f"[monitor] {now:%H:%M} - no {r.symbol} alert: {why_not}.")
+                    _track_silently(r)
+                    continue
+                if _in_early_window(now) and state["early_alerts"] >= config.EARLY_MAX_ALERTS:
+                    tag = (r.symbol, "early cap", today.isoformat())
+                    if tag not in state["suppressed_logged"]:
+                        state["suppressed_logged"].add(tag)
+                        print(f"[monitor] {now:%H:%M} - no {r.symbol} alert: {config.EARLY_MAX_ALERTS} alerts already given in the first "
+                              f"{config.EARLY_WINDOW_MINUTES} minutes of the commodity day.")
+                    _track_silently(r)
+                    continue
+                if _in_early_window(now):
+                    state["early_alerts"] += 1
                 nifty = snap_by_symbol.get(config.BENCHMARK_SYMBOL)
                 if nifty is not None and getattr(nifty, "prev_close", 0):
                     idea.context["nifty_chg_pct"] = round((nifty.spot / nifty.prev_close - 1) * 100, 2)
