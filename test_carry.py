@@ -39,6 +39,9 @@ def idea(expiry, symbol="CRUDEOIL", entry=100.0):
 
 class DayTests(unittest.TestCase):
     def setUp(self):
+        _saved = config.PAPER_CORRECTIONS
+        config.PAPER_CORRECTIONS = []          # the manual ledger corrections belong to one real day, not to these tests
+        self.addCleanup(setattr, config, "PAPER_CORRECTIONS", _saved)
         self.tmp = tempfile.mkdtemp()
         self._cwd = os.getcwd()
         os.chdir(self.tmp)
@@ -117,7 +120,7 @@ class DayTests(unittest.TestCase):
         self.assertEqual(a.save_state(self.state), 2)
 
         b = self.account()
-        self.assertEqual(b.load_state(self.state), 2)
+        self.assertEqual(b.load_state(self.state), 3)            # the 2 live ones + today's closed trade (so /comtrades still lists it)
         self.assertEqual(b.load_state(self.state), 0)            # loading twice does not duplicate
         r = next(p for p in b.open_positions if p.symbol == "CRUDEOIL")
         self.assertEqual((r.status, r.lots_remaining, r.booked_levels, r.stoploss), (pos.status, pos.lots_remaining, pos.booked_levels, pos.stoploss))

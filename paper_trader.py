@@ -357,8 +357,11 @@ class PaperTradingAccount:
         number of positions saved. Closed positions are not carried: they are already in the CSV logs and the journal."""
         path = path or config.STATE_FILE
         live = [p for p in self.open_positions + self.shadow_positions if p.status != "CLOSED" and p.lots_remaining > 0]
+        today = dt.date.today().isoformat()
+        done = [p for p in self.open_positions if p.status == "CLOSED" and not p.shadow and str(p.opened_at)[:10] == today]
         payload = {"saved_at": dt.datetime.now().isoformat(timespec="seconds"), "capital": self.capital,
-                   "positions": [self._pos_to_dict(p) for p in live]}
+                   "positions": [self._pos_to_dict(p) for p in live],
+                   "closed_today": [self._pos_to_dict(p) for p in done]}
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w") as fh:
@@ -376,6 +379,8 @@ class PaperTradingAccount:
             with open(path) as fh:
                 payload = json.load(fh)
             restored = [self._pos_from_dict(d) for d in payload.get("positions", [])]
+            today = dt.date.today().isoformat()
+            restored += [q for q in (self._pos_from_dict(d) for d in payload.get("closed_today", [])) if str(q.opened_at)[:10] == today]
         except Exception as exc:
             print(f"[paper] could not read {path} ({exc}) - starting with no carried positions")
             return 0
@@ -388,6 +393,39 @@ class PaperTradingAccount:
             n += 1
         if payload.get("capital"):
             self.capital = float(payload["capital"])
+        self.apply_corrections()
+        return n
+
+    def apply_corrections(self) -> int:
+        """Put the manual corrections of config.PAPER_CORRECTIONS (today's date only) into the ledger: the trade is shown as closed with the targets that
+        were really reached, and the capital is adjusted once by the difference. Returns how many were applied now."""
+        today = dt.date.today().isoformat()
+        n = 0
+        for c in getattr(config, "PAPER_CORRECTIONS", []):
+            if str(c["opened_at"])[:10] != today:
+                continue
+            key = (c["symbol"], c["option_type"], c["strike"], c["expiry"], c["opened_at"])
+            have = next((p for p in self.open_positions if (p.symbol, p.option_type, p.strike, p.expiry, p.opened_at) == key), None)
+            if have is not None and have.context.get("corrected"):
+                continue                                              # already carried over in a corrected form
+            lots_by = {"T1": 0, "T2": 0, "T3": 0}
+            fills = []
+            for level, clock in c["fills"]:
+                lots_by[level] = 1
+                price = c[{"T1": "target1", "T2": "target2", "T3": "target3"}[level]]
+                fills.append(Fill(c["symbol"], c["option_type"], c["strike"], c["expiry"], level, 1, price,
+                                  round((price - c["entry"]) * c["lot_size"], 2), f"{today}T{clock}", entry=c["entry"], lot_size=c["lot_size"]))
+            pos = have or PaperPosition(c["symbol"], c["option_type"], c["strike"], c["expiry"], c["entry"], c["target1"], c["target2"], c["target3"],
+                                        c["stoploss"], c["lots_total"], c["opened_at"], lot_size=c["lot_size"])
+            old = pos.actual_pnl() if have is not None else c["was_pnl"]
+            pos.lots_by_level, pos.fills, pos.booked_levels = lots_by, fills, {f.level for f in fills}
+            pos.lots_remaining, pos.status, pos.t1_alerted = 0, "CLOSED", True
+            pos.watch_note = c["note"]
+            pos.context = dict(pos.context, corrected=True, correction_note=c["note"])
+            if have is None:
+                self.open_positions.append(pos)
+            self.capital += round(sum(f.pnl for f in fills) - old, 2)
+            n += 1
         return n
 
     def mark_to_market(self, symbol: str, option_type: str, strike: float, current_ltp: float):

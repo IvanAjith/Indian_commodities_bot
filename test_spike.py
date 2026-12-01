@@ -116,3 +116,27 @@ class QuoteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CorrectionTests(unittest.TestCase):
+    def test_correction_shows_all_targets_once_and_adjusts_capital(self):
+        import datetime as dt
+        import paper_trader as pt
+        c = dict(config.PAPER_CORRECTIONS[0])
+        day = c["opened_at"][:10]
+        real = pt.dt
+        class D(dt.date):
+            @classmethod
+            def today(cls):
+                return dt.date.fromisoformat(day)
+        pt.dt = type("X", (), {"date": D, "datetime": dt.datetime, "timedelta": dt.timedelta})
+        try:
+            a = pt.PaperTradingAccount()
+            base = a.capital
+            self.assertEqual(a.apply_corrections(), 1)
+            self.assertEqual(a.apply_corrections(), 0)                       # only once
+            pos = a.open_positions[0]
+            self.assertEqual((pos.status, pos.booked_levels), ("CLOSED", {"T1", "T2", "T3"}))
+            self.assertAlmostEqual(a.capital - base, sum(f.pnl for f in pos.fills) - c["was_pnl"], places=2)
+        finally:
+            pt.dt = real

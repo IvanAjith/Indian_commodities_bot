@@ -557,3 +557,15 @@ TRADE_WATCH_REPEAT_MINUTES = 15            # a WATCH message is repeated at most
 
 # A momentum trade that has not reached Target 1 this many minutes after entry is closed at the market (the idea was a move within the hour).
 INTRADAY_TIME_STOP_MINUTES = 75
+
+
+# ---- Manual corrections to the paper ledger ---------------------------------------------------------------------------
+# A trade whose result the paper account got wrong, entered by hand so /comtrades, /comsummary and the journal show what really happened. Each item
+# describes the CLOSED trade and the targets that were really reached (the paper account saw them only by chart evidence, not in a price check).
+# `was_pnl` is the profit the ledger had recorded, so the capital is adjusted by the difference exactly once.
+PAPER_CORRECTIONS = [
+    {"symbol": "CRUDEOILM", "option_type": "CE", "strike": 7950.0, "expiry": "16DEC2026", "opened_at": "2026-12-01T19:42:11", "entry": 320.02,
+     "target1": 335.86, "target2": 349.17, "target3": 368.81, "stoploss": 335.86, "lots_total": 3, "lot_size": 10,
+     "fills": [("T1", "20:22:00"), ("T2", "20:27:00"), ("T3", "20:38:00")], "was_pnl": 539.0,
+     "note": "all 3 targets were reached (the option printed above Target 3 at 368.81 between two price checks); corrected from the chart on 1 Dec"},
+]

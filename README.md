@@ -270,3 +270,8 @@ python3 main.py --mode watchlist --mock
 python3 main.py --mode monitor --paper --mock --session night --max-cycles 3
 python3 main.py --mode monitor --paper --broker angelone --session evening     # live; refuses during 09:00-15:20 on weekdays
 ```
+
+
+## Correcting a trade the paper account got wrong
+
+If the chart proves a trade did something the bot did not record (for example all three targets were reached, but a wick between two price checks was missed), the real result is entered in `config.PAPER_CORRECTIONS`. On start-up the paper account then shows that trade as closed with the targets that were really reached, adjusts the paper capital once, and `/comtrades`, `/comsummary` and `/compnl` carry it for the rest of the day. Closed trades of the day are now also handed over in `state/positions.json` (`closed_today`), so a restart no longer makes them vanish from those commands. The journal row is corrected the same way (marked `corrected`).
