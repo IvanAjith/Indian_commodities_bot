@@ -96,8 +96,9 @@ with the direction, 20% volume, 10% IV (off, a constant 7 points).
 - **Open-interest build-up is measured against yesterday's last reading** (saved by the night session in `state/oi_close.json`), so the morning's build-up
   counts, with a 15% threshold (8% when it falls back to the bot's first reading today, as on the first day or for a strike not seen yesterday).
 - **Calls must make sense, not just clear the score.** A call also needs the 15-minute picture to agree (call: EMA9 above EMA20 *and* price above the
-  day's VWAP; put: the reverse) - it fails open if that data cannot be read - and at most **2 alerts in the first hour** of the commodity day. A call that
-  is rejected is tracked silently, so the journal and the rule lab show what the rule did.
+  day's VWAP; put: the reverse) - it fails open if that data cannot be read. There is no cap on how many alerts come (an optional opening-hour cap exists,
+  `EARLY_MAX_ALERTS`, but it is off): what matters is that each one is good. A call that is rejected is tracked silently, so the journal and the rule lab
+  show what the rule did.
 
 - **70+** → full entry alert; **65-69.9 and rising** → one 👀 heads-up per commodity; **60-69.9** → paper-traded silently for learning.
 - Loss cap ₹4,000 and cost cap ₹35,000 per lot, else a cheaper strike (≤ 2 strikes from ATM) or the signal is skipped.

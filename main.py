@@ -1236,7 +1236,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                         print(f"[monitor] {now:%H:%M} - no {r.symbol} alert: {why_not}.")
                     _track_silently(r)
                     continue
-                if _in_early_window(now) and state["early_alerts"] >= config.EARLY_MAX_ALERTS:
+                if config.EARLY_MAX_ALERTS is not None and _in_early_window(now) and state["early_alerts"] >= config.EARLY_MAX_ALERTS:
                     tag = (r.symbol, "early cap", today.isoformat())
                     if tag not in state["suppressed_logged"]:
                         state["suppressed_logged"].add(tag)

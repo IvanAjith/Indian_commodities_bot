@@ -501,7 +501,8 @@ def day_last_cutoff() -> str:
 #    VWAP; a put the reverse). A daily-bearish put while the market is climbing is rejected. Fails OPEN: if the 15-minute data cannot be read, this
 #    gate does not block. A rejected call is tracked silently so the journal and the rule lab can see what it would have done.
 REQUIRE_INTRADAY_AGREE = True
-# 2. At most EARLY_MAX_ALERTS alerts in the first EARLY_WINDOW_MINUTES of the commodity day (from the first session's open); extra signals are tracked
-#    silently. Protects against a burst of calls right at the start while volumes and open interest are still settling.
+# 2. OPTIONAL count cap, OFF by default (None): at most EARLY_MAX_ALERTS alerts in the first EARLY_WINDOW_MINUTES of the commodity day, extras tracked
+#    silently. Switched off on 1 Dec 2026 at the owner's request: how MANY alerts come does not matter, only that each one is good - a count cap could
+#    block a genuinely good call, so quality is judged by the checks above and by the score, not by a quota.
 EARLY_WINDOW_MINUTES = 60
-EARLY_MAX_ALERTS = 2
+EARLY_MAX_ALERTS = None
