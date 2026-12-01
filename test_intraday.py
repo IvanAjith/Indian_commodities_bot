@@ -56,7 +56,7 @@ def scenario(tail, prior=(100.0, 96.0), flat_at=None, tail_vols=None, wiggle=0.0
 N = 36            # three hours of 5-minute candles after 15:30
 BOUNCE = ramp(96, 97.44, N)                                                       # +1.5% in 3 hours, against a daily downtrend
 PULLBACK = ramp(100, 101.2, 24, wave=0.05) + ramp(101.2, 100.45, 12, wave=0.04) + ramp(100.45, 101.3, 6, wave=0.0)
-LEVEL = [99.0 + 0.1 * math.sin(i / 2) for i in range(30)] + ramp(99.0, 100.7, 16, wave=W)
+LEVEL = [99.6 + 0.1 * math.sin(i / 2) for i in range(30)] + ramp(99.6, 100.6, 16, wave=W)
 LEVEL_VOLS = [100] * 41 + [300, 380, 420, 450, 480]
 RECLAIM = ramp(96, 95.0, 12, wave=W) + [95.45 + 0.08 * math.sin(i) for i in range(34)] + [95.65, 95.8, 95.95, 96.05]
 RALLY = ramp(96, 100.2, 26, wave=0.30)
@@ -88,15 +88,15 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(d["up"]["pullback"], "fired")
 
     def test_level_breakout_needs_the_volume_surge(self):
-        sig, _ = self.ev(scenario(LEVEL, prior=(96, 100), flat_at=99.0, tail_vols=LEVEL_VOLS), vol=1.3)
+        sig, _ = self.ev(scenario(LEVEL, prior=(96, 100), flat_at=99.6, tail_vols=LEVEL_VOLS), vol=1.3)
         self.assertIsNotNone(sig)
         self.assertIn("levelbreak", sig.triggers)
         self.assertTrue(any("broke" in r and "high" in r for r in sig.reasons))
-        _, d = self.ev(scenario(LEVEL, prior=(96, 100), flat_at=99.0), vol=1.3)          # same break, no volume surge
+        _, d = self.ev(scenario(LEVEL, prior=(96, 100), flat_at=99.6), vol=1.3)          # same break, no volume surge
         self.assertIn("volume did not surge", d["up"]["levelbreak"])
 
     def test_vwap_reclaim(self):
-        sig, _ = self.ev(scenario(RECLAIM, prior=(97, 96)), "NEUTRAL")
+        sig, _ = self.ev(scenario(RECLAIM, prior=(97, 96)), "NEUTRAL", vol=1.4)
         self.assertIsNotNone(sig)
         self.assertIn("vwapflip", sig.triggers)
 
@@ -115,6 +115,18 @@ class EngineTests(unittest.TestCase):
         sig, d = self.ev(scenario([96 + 0.05 * math.sin(i / 3) for i in range(N)]), "BEARISH")
         self.assertIsNone(sig)
         self.assertTrue(d["text"])
+
+    def test_a_vertical_move_is_judged_against_the_normal_range_and_not_chased(self):
+        """The 1 Dec live case: a long staircase, then one huge bar. The plain 14-bar range is inflated by that bar; the NORMAL range (the bars before the last
+        90 minutes) is not, so the move is seen for what it is - far too big to enter late."""
+        stair = ramp(96, 96.9, 24, wave=0.10)                                           # a slow climb
+        vertical = [(96.9, 98.9, 96.85, 98.8), (98.8, 99.5, 98.6, 99.4), (99.4, 99.9, 99.2, 99.85)]   # then a huge vertical burst
+        rows = scenario(stair + vertical)
+        f = intraday.compute_features(intraday.candle_frame(rows))
+        self.assertLess(f["atr15_base"], f["atr15"] * 0.8)                              # the normal range is well below the inflated one
+        sig, d = self.ev(rows, "BEARISH")
+        self.assertIsNone(sig)
+        self.assertTrue("too late" in d["up"]["breakout"] or "spike" in d["text"], (d["up"]["breakout"], d["text"]))
 
     def test_never_chases_a_spike(self):
         sig, d = self.ev(scenario([96] * (N - 6) + ramp(96, 99.84, 6)), "NEUTRAL")

@@ -521,6 +521,7 @@ INTRADAY_ALERT_SCORE = 70.0
 INTRADAY_MIN_CANDLES_TODAY = 6                       # at least 30 minutes of today's 5-minute candles
 INTRADAY_CANDLE_REFRESH_SECONDS = 45                 # 5-minute candles re-read at most this often per commodity (the live price is patched into the last one)
 INTRADAY_COUNTER_MIN_TRIGGER = 85                    # a call AGAINST the daily trend needs two strategies firing, or one this strong
+INTRADAY_MAX_IMPULSE_ATR = 6.0                       # a breakout entry is "too late" once the 90-minute move is already this many NORMAL ranges (wait for a pullback)
 INTRADAY_MAX_SPIKE_ATR = 3.0                         # never chase a blow-off: the last 30 minutes may move at most this many "usual 15-minute ranges"
 INTRADAY_MAX_VWAP_ATR = 7.0                          # ... and price stays within this many ranges of the day's average
 INTRADAY_RSI_MAX = 82                                # 5-minute RSI limit for the trend strategies (calls: at most this; puts: at least 100 minus this)

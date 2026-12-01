@@ -67,7 +67,9 @@ def format_signal_message(idea) -> str:
         agrees = bool(intr["ema_up_15m"]) == want_up
         vw = "" if intr.get("above_vwap") is None else f"; price {'above' if intr['above_vwap'] else 'below'} the day average (VWAP)"
         intraday_line = (f"⏱ 15-min trend of the commodity: {'agrees ✓' if agrees else 'AGAINST ⚠'} "
-                         f"(EMA9 {'above' if intr['ema_up_15m'] else 'below'} EMA20{vw}) - the call itself is based on the DAILY trend\n\n")
+                         f"(EMA9 {'above' if intr['ema_up_15m'] else 'below'} EMA20{vw})"
+                         + ("" if (getattr(idea, "context", {}) or {}).get("strategy") == "intraday_momentum"
+                            else " - the call itself is based on the DAILY trend") + "\n\n")
     atm = (getattr(idea, "context", {}) or {}).get("atm_cost_per_lot")
     cheaper = (f"\u2139\ufe0f At-the-money costs ₹{atm:,.0f} per lot (over your limit), so this is a cheaper strike - "
                f"not tested over time yet.\n") if (pick and atm) else ""

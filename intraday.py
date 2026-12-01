@@ -121,7 +121,12 @@ def compute_features(df5: pd.DataFrame, live_price=None):
     f["closes_today"] = d5["c"].to_numpy()
     f["vwap_series"] = vwap_s.to_numpy()
     f["atr5"] = float((h5 - l5).tail(14).mean())
-    f["atr15"] = float((df15["h"] - df15["l"]).tail(14).mean())
+    rng15 = df15["h"] - df15["l"]
+    f["atr15"] = float(rng15.tail(14).mean())
+    # The NORMAL range, measured on the 14 bars BEFORE the last 90 minutes: a move must be judged against how the market usually behaves, not against a
+    # range that the move itself has just inflated (a vertical bar can double the plain 14-bar average and make a huge move look ordinary).
+    base_rng = rng15.iloc[-20:-6]
+    f["atr15_base"] = float(base_rng.mean()) if len(base_rng) >= 8 and base_rng.mean() > 0 else f["atr15"]
     f["atr15_pct"] = f["atr15"] / f["last"] * 100 if f["last"] else 0.0
     e9_5, e20_5 = ema(c5, 9), ema(c5, 20)
     f["e5"] = float(e9_5.iloc[-1] - e20_5.iloc[-1])
@@ -180,21 +185,24 @@ def _wick(bar, up: bool):
 
 def s_breakout(f, up, tune, counter):
     s = 1 if up else -1
-    atr = f["atr15"]
+    atr = f["atr15_base"]
     need = tune["impulse_atr"] * (1.33 if counter else 1.0)
     if not (s * f["e5"] > 0 and s * f["e15"] > 0 and s * (f["last"] - f["vwap"]) > 0):
         return None, "5/15-minute EMAs and VWAP are not aligned"
     impulse = (f["last"] - f["win_low"]) if up else (f["win_high"] - f["last"])
     imp = impulse / atr
     if imp < need:
-        return None, f"aligned, but the 90-minute move is {max(imp, 0):.1f}x the usual range (needs {need:.1f}x)"
+        return None, f"aligned, but the 90-minute move is {max(imp, 0):.1f}x the normal range (needs {need:.1f}x)"
+    if imp > config.INTRADAY_MAX_IMPULSE_ATR:
+        return None, (f"already moved {imp:.1f}x the normal range in 90 minutes - too late for a breakout entry; "
+                      f"waiting for a pullback to enter (limit {config.INTRADAY_MAX_IMPULSE_ATR:g}x)")
     if f["prev4_high"] is None:
         return None, "not enough bars"
     broke = f["last"] > f["prev4_high"] if up else f["last"] < f["prev4_low"]
     if not broke:
         return None, f"moved {imp:.1f}x but has not broken the last hour's {'high' if up else 'low'}"
     pts = _clamp(60 + 35 * (imp - need))
-    return Trigger("breakout", pts, f"momentum {'up' if up else 'down'}: {impulse:,.1f} points in 90 minutes ({imp:.1f}x the usual 15-minute range), "
+    return Trigger("breakout", pts, f"momentum {'up' if up else 'down'}: {impulse:,.1f} points in 90 minutes ({imp:.1f}x the normal 15-minute range), "
                                     f"broke the last hour's {'high' if up else 'low'}"), f"fired ({imp:.1f}x)"
 
 
@@ -213,11 +221,11 @@ def s_pullback(f, up, tune, counter):
     if up:
         touched_ema = bool(np.any(lows <= ema20 + band))
         touched_vwap = bool(np.any(lows <= vw + band))
-        structure = float(lows.min()) - f["vwap"] >= -0.5 * f["atr15"]
+        structure = float(lows.min()) - f["vwap"] >= -0.5 * f["atr15_base"]
     else:
         touched_ema = bool(np.any(highs >= ema20 - band))
         touched_vwap = bool(np.any(highs >= vw - band))
-        structure = f["vwap"] - float(highs.max()) >= -0.5 * f["atr15"]
+        structure = f["vwap"] - float(highs.max()) >= -0.5 * f["atr15_base"]
     if not (touched_ema or touched_vwap):
         return None, "trend is intact but price has not pulled back to the 5-minute EMA20 / VWAP"
     rs = f["rsi5_series"][-n - 1:-1]
@@ -295,7 +303,7 @@ def s_fade(f, up, tune, daily_bias):
     if not stretched:
         return None, f"not stretched enough to fade (15-minute RSI {f['rsi15']:.0f}, {f['bb_z15']:+.1f} sigma)"
     ext = (f["vwap"] - f["last"]) if up else (f["last"] - f["vwap"])
-    if ext < 1.2 * f["atr15"]:
+    if ext < 1.2 * f["atr15_base"]:
         return None, "stretched, but not far enough from VWAP"
     recent = f["rsi5_series"][-6:]                                   # an extreme reading in the last half hour (the rejection itself cools it)
     if (up and float(np.min(recent)) > 28) or ((not up) and float(np.max(recent)) < 72):
@@ -361,20 +369,26 @@ def evaluate(symbol, rows5, daily_bias="NEUTRAL", volume_ratio=1.0, oi_signal="u
             trig.append(t)
         if not trig:
             continue
+        # CHASE checks: a breakout or a level break entered after the move has gone vertical, stretched or overbought is a chase. These checks remove only
+        # the chasing strategies - a pullback or a VWAP reclaim is an entry AFTER a pause, which is exactly what to wait for once a move has run.
+        spike = (f["move30"] if up else -f["move30"]) / f["atr15_base"]
+        chase, drop = None, ("breakout", "levelbreak")
+        if spike > config.INTRADAY_MAX_SPIKE_ATR:
+            chase = f"{key} move is a spike ({spike:.1f}x the normal range in 30 minutes) - not chasing a blow-off; waiting for a pullback"
+            drop = ("breakout", "levelbreak", "vwapflip")                    # a reclaim in the middle of a blow-off is a chase as well
+        elif (up and f["rsi5"] > config.INTRADAY_RSI_MAX) or ((not up) and f["rsi5"] < 100 - config.INTRADAY_RSI_MAX):
+            chase = f"{key} move is overextended (5-minute RSI {f['rsi5']:.0f}); waiting for a pullback"
+            drop = ("breakout", "levelbreak", "vwapflip")
+        elif abs(f["last"] - f["vwap"]) > config.INTRADAY_MAX_VWAP_ATR * f["atr15_base"]:
+            chase = f"{key} move is stretched far from VWAP - not chasing it; waiting for a pullback"
+        if chase:
+            trig = [t for t in trig if t.name not in drop]
+            if not trig:
+                results.append(("veto", key, chase))
+                continue
         best = max(trig, key=lambda x: x.pts)
         fade_only = all(t.name == "fade" for t in trig)
         # vetoes
-        spike = (f["move30"] if up else -f["move30"]) / f["atr15"]
-        if not fade_only:
-            if spike > config.INTRADAY_MAX_SPIKE_ATR:
-                results.append(("veto", key, f"{key} move is a spike ({spike:.1f}x the usual range in 30 minutes) - not chasing a blow-off"))
-                continue
-            if abs(f["last"] - f["vwap"]) > config.INTRADAY_MAX_VWAP_ATR * f["atr15"]:
-                results.append(("veto", key, f"{key} move is stretched far from VWAP - not chasing it"))
-                continue
-            if (up and f["rsi5"] > config.INTRADAY_RSI_MAX) or ((not up) and f["rsi5"] < 100 - config.INTRADAY_RSI_MAX):
-                results.append(("veto", key, f"{key} move is overextended (5-minute RSI {f['rsi5']:.0f})"))
-                continue
         if volume_ratio < tune["min_volume_ratio"]:
             results.append(("veto", key, f"{key} setup ({LABELS[best.name]}) but volume is only {volume_ratio:.1f}x usual (needs {tune['min_volume_ratio']:g}x)"))
             continue
@@ -411,7 +425,8 @@ def evaluate(symbol, rows5, daily_bias="NEUTRAL", volume_ratio=1.0, oi_signal="u
                              stats={"strategy": "intraday", "triggers": [t.name for t in trig], "trigger_pts": round(best.pts, 1),
                                     "alignment": round(align, 1), "strength": round(strength, 1), "volume_pts": round(vol_pts, 1),
                                     "oi_pts": oi_pts, "daily_pts": daily_pts, "daily_bias": daily_bias, "counter_trend": bool(counter),
-                                    "atr15": round(f["atr15"], 3), "atr15_pct": round(f["atr15_pct"], 3), "adx15": round(f["adx15"], 1),
+                                    "atr15": round(f["atr15"], 3), "atr15_base": round(f["atr15_base"], 3), "atr15_pct": round(f["atr15_pct"], 3),
+                                    "adx15": round(f["adx15"], 1),
                                     "rsi5": round(f["rsi5"], 1), "rsi15": round(f["rsi15"], 1), "bb_z15": round(f["bb_z15"], 2),
                                     "vwap": round(f["vwap"], 3), "last": round(f["last"], 3), "day_high": f["day_high"], "day_low": f["day_low"],
                                     "volume_ratio": round(float(volume_ratio), 2), "oi_signal": oi_signal,

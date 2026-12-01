@@ -133,6 +133,12 @@ and slope) + 12% trend strength (ADX) + 10% volume (time-of-day adjusted) + 8% o
 10 when there is little room to the next daily level. A call **against** the daily trend must show more: a bigger breakout, and either two strategies agreeing
 or one very strong.
 
+**No chasing.** Moves are judged against the **normal** 15-minute range - the 14 bars *before* the last 90 minutes - not against a range that the move itself
+has just inflated (on 1 Dec the first live call was fired at the top of a vertical candle because the plain average had been blown up by that same candle).
+A breakout is "too late" once the 90-minute move is already 6x the normal range; a spike of more than 3x in the last 30 minutes, an overextended 5-minute RSI
+or a price far from VWAP removes the chasing strategies (breakout, level break, and for spikes the VWAP reclaim) and the engine **waits for a pullback**
+instead, because a pullback entry is the one that comes after a pause.
+
 **Vetoes** (no call whatever the score): a market too quiet for an option to move; a blow-off spike in the last 30 minutes; the trend strategies on an extreme
 5-minute RSI; volume under the floor; open interest pointing the other way. Then the usual checks (cost cap, liquidity, one open call per commodity, repeat rules).
 
