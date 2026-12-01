@@ -50,8 +50,29 @@ def _default_universe():
     return [(s, True) for s in config.INDEX_UNIVERSE]
 
 
-def fetch_all_snapshots(provider, chain_filter=None):
+def chain_alertable(snap):
+    """Can this commodity produce an alert right now? True/False judged on its option chain: some strike must pass the per-lot cost/loss cap
+    (strategy.max_cost_per_lot) and the liquidity minimum (config.MIN_OPTION_VOLUME / MIN_OPTION_OI). None = unknown (no chain in this snapshot).
+    Deliberately a SUPERSET of what the alert logic accepts, so skipping a name this rejects can never cost an alert."""
+    chain = getattr(snap, "option_chain", None)
+    if not chain:
+        return None
+    cap = max_cost_per_lot()
+    for q in chain:
+        if q.ltp <= 0:
+            continue
+        if cap and q.ltp * max(int(q.lot_size or 1), 1) > cap:
+            continue
+        if (q.volume or 0) < config.MIN_OPTION_VOLUME or (q.oi or 0) < config.MIN_OPTION_OI:
+            continue
+        return True
+    return False
+
+
+def fetch_all_snapshots(provider, chain_filter=None, skip=()):
     universe = provider.get_universe() if hasattr(provider, "get_universe") else _default_universe()
+    if skip:
+        universe = [u for u in universe if u[0] not in skip]
     # A stock/index with an open trade must ALWAYS be scanned, even if it dropped out of today's ranking.
     scanned = {s for s, _ in universe}
     for sym in sorted({c[0] for c in getattr(provider, "watch_contracts", ())} - scanned):
@@ -230,7 +251,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         "day_log": _fresh_day_log(), "watchlisted_today": set(),
         "eod_warned_today": set(), "last_snap_by_symbol": {},
         "scans": 0, "symbols_scanned": 0, "scan_secs": [], "suppressed_logged": set(),
-        "alerts_sent_today": 0, "early_alerts": 0, "daily_cap_hit": False, "skipped_budget": {}, "shadow_symbols": set(), "shadow_cheaper": set(), "silent_count": 0, "last_scan_done_at": None, "preloaded": False,
+        "dormant": {}, "alerts_sent_today": 0, "early_alerts": 0, "daily_cap_hit": False, "skipped_budget": {}, "shadow_symbols": set(), "shadow_cheaper": set(), "silent_count": 0, "last_scan_done_at": None, "preloaded": False,
         "alerts_by_symbol": {s.strip().upper(): 1 for s in (already_alerted or []) if s.strip()}, "closed_checked": not skip_if_closed,
         "watchlist_score_history": {},  # {(symbol, bias): last-seen score} -
                                         # used to only alert when a setup is
@@ -457,6 +478,8 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         regime["last_check"] = time.time()
         got_any = False
         for idx in config.INDEX_UNIVERSE:
+            if idx in state["dormant"]:
+                continue          # cannot alert (cost cap / no trading): its regime is of no use
             try:
                 snap_i = snap_by_symbol.get(idx)
                 if snap_i is None or not getattr(snap_i, "prev_close", 0):
@@ -828,7 +851,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                if clipped_to else "")
         )
 
-    def _fetch_while_polling(chain_filter=None):
+    def _fetch_while_polling(chain_filter=None, skip=()):
         """Run one market scan in a background thread and keep answering Telegram commands every
         few seconds while it runs. The first scan of a session downloads history for every symbol
         and can take several minutes - commands (/add, /trades, ...) must not sit unanswered."""
@@ -837,7 +860,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
 
         def work():
             try:
-                box["snaps"] = fetch_all_snapshots(provider, chain_filter=chain_filter)
+                box["snaps"] = fetch_all_snapshots(provider, chain_filter=chain_filter, skip=skip)
             except Exception as exc:   # surfaced in the main thread below
                 box["error"] = exc
 
@@ -992,10 +1015,34 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             scan_started = time.time()
             two_stage = (config.TWO_STAGE_SCAN and state["scans"] % max(config.TWO_STAGE_FULL_EVERY, 1) != 0
                          and hasattr(provider, "get_snapshots"))
-            snapshots = _fetch_while_polling(chain_filter=needs_option_chain if two_stage else None)
+            full_scan = not two_stage
+            skip_now = set(state["dormant"]) if (config.SCAN_ONLY_ALERTABLE and not full_scan) else set()
+            if skip_now and hasattr(provider, "get_universe"):
+                names = {sym for sym, _ in provider.get_universe()} - skip_now
+                names |= {c[0] for c in getattr(provider, "watch_contracts", ())}
+                if not names:      # nothing can alert and nothing is held: do not fetch (and do not mistake the empty result for a dead feed)
+                    print(f"[monitor] {now:%H:%M} - no commodity can alert right now; waiting for the next full scan.")
+                    state["scans"] += 1
+                    cycles += 1
+                    if max_cycles and cycles >= max_cycles:
+                        break
+                    _sleep_with_status_polling(config.MONITOR_INTERVAL_SECONDS)
+                    continue
+            snapshots = _fetch_while_polling(chain_filter=needs_option_chain if two_stage else None, skip=skip_now)
             if snapshots is None:
                 _end_session()
                 break
+            if config.SCAN_ONLY_ALERTABLE and full_scan and snapshots:
+                held_names = {p.symbol for p in (account.open_positions + account.shadow_positions) if p.status != "CLOSED"} if account else set()
+                dormant = {}
+                for sn in snapshots:
+                    if chain_alertable(sn) is False and sn.symbol not in held_names:
+                        dormant[sn.symbol] = True
+                if set(dormant) != set(state["dormant"]):
+                    live = sorted(sn.symbol for sn in snapshots if sn.symbol not in dormant)
+                    print(f"[monitor] {now:%H:%M} - can alert: {', '.join(live) or 'none'}; skipped between full scans (cost cap / no trading): "
+                          f"{', '.join(sorted(dormant)) or 'none'}. All are re-checked every {config.TWO_STAGE_FULL_EVERY} scans.")
+                state["dormant"] = dormant
             scan_secs = time.time() - scan_started
             state["scan_secs"].append(scan_secs)
             print(f"[monitor] scan took {scan_secs:.0f}s ({len(snapshots)} symbols)")

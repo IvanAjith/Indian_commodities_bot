@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: ${{ fromJSON(vars.JOB_TIMEOUT_MIN || '360') }}
     env:
       TZ: Asia/Kolkata
-      MCX_SCAN_INTERVAL: "30"
+      MCX_SCAN_INTERVAL: "15"
       MCX_ANGELONE_API_KEY: ${{ secrets.MCX_ANGELONE_API_KEY }}
       MCX_ANGELONE_CLIENT_CODE: ${{ secrets.MCX_ANGELONE_CLIENT_CODE }}
       MCX_ANGELONE_PIN: ${{ secrets.MCX_ANGELONE_PIN }}

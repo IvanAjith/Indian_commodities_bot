@@ -154,5 +154,31 @@ class GateTests(unittest.TestCase):
             config.REQUIRE_INTRADAY_AGREE = old
 
 
+class AlertableTests(unittest.TestCase):
+    """main.chain_alertable: can a commodity alert at all? (It decides which names are skipped between full scans.)"""
+
+    def q(self, ltp, lot, vol=5000, oi=5000):
+        return OptionQuote("X", "e", 100.0, "CE", ltp, oi, 0.0, 0.0, vol, lot)
+
+    def snap(self, *quotes):
+        return UnderlyingSnapshot("X", 100.0, 100.0, 1, 1.0, option_chain=list(quotes))
+
+    def test_judges_cost_and_liquidity(self):
+        import main
+        cap = main.max_cost_per_lot()                                   # 20,000 with the Rs 4,000 loss cap
+        self.assertTrue(main.chain_alertable(self.snap(self.q(300.0, 10))))          # CRUDEOILM-like: Rs 3,000 a lot
+        self.assertFalse(main.chain_alertable(self.snap(self.q(300.0, 100))))        # CRUDEOIL-like: Rs 30,000 a lot - over the cap
+        self.assertFalse(main.chain_alertable(self.snap(self.q(300.0, 10, vol=0, oi=0))))   # cheap but not trading (GOLD/SILVER-like)
+        self.assertFalse(main.chain_alertable(self.snap(self.q(0.0, 10))))           # no price
+        # one affordable, liquid strike anywhere in the window is enough
+        self.assertTrue(main.chain_alertable(self.snap(self.q(300.0, 100), self.q(150.0, 100))))
+        self.assertGreater(cap, 15000)
+
+    def test_unknown_without_a_chain(self):
+        import main
+        self.assertIsNone(main.chain_alertable(UnderlyingSnapshot("X", 1.0, 1.0, 1, 1.0)))
+        self.assertIsNone(main.chain_alertable(self.snap()))
+
+
 if __name__ == "__main__":
     unittest.main()

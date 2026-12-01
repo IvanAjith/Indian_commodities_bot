@@ -22,7 +22,19 @@ COMMODITY_UNIVERSE = ["CRUDEOIL", "NATURALGAS", "GOLD", "SILVER"]
 INCLUDE_MINI_CONTRACTS = True
 MINI_CONTRACTS = ["GOLDM", "SILVERM", "CRUDEOILM", "NATGASMINI"]
 
-INDEX_UNIVERSE = COMMODITY_UNIVERSE + (MINI_CONTRACTS if INCLUDE_MINI_CONTRACTS else [])   # legacy name used across the code: every scanned commodity (all get the 3-lot / 3-target plan)
+# Base-metal options exist on Angel One too (COPPER, ZINC; verified in the instrument master). OFF until `python diagnose_angelone.py COPPER ZINC` shows
+# their lot cost and liquidity fit your caps - turning them on is cheap because names that cannot alert are skipped between probes (SCAN_ONLY_ALERTABLE).
+INCLUDE_BASE_METALS = False
+BASE_METAL_CONTRACTS = ["COPPER", "ZINC"]
+
+# Scan only the commodities that CAN alert. Every full-chain scan (the first, then every TWO_STAGE_FULL_EVERY-th) checks all of them; a commodity is
+# "alertable" if some strike in its window passes the per-lot cost/loss cap AND the liquidity minimum. The others ("dormant") are skipped on the scans in
+# between - fewer API calls, faster cycles, quicker stop/target checks - and are looked at again on the next full scan. A commodity with an open
+# trade is always scanned. It can only skip names that were already unable to alert, so no alert is lost.
+SCAN_ONLY_ALERTABLE = True
+
+INDEX_UNIVERSE = (COMMODITY_UNIVERSE + (MINI_CONTRACTS if INCLUDE_MINI_CONTRACTS else [])
+                  + (BASE_METAL_CONTRACTS if INCLUDE_BASE_METALS else []))   # legacy name used across the code: every scanned commodity (all get the 3-lot / 3-target plan)
 STOCK_UNIVERSE = []                   # no stocks in the commodity bot
 AUTO_UNIVERSE = False                 # (equity bot feature - not used)
 AUTO_UNIVERSE_MAX_STOCKS = 0
@@ -272,7 +284,7 @@ MARKET_CLOSE_TIME = "21:25"
 import os as _os
 MONITOR_INTERVAL_SECONDS = int(_os.environ.get("MCX_SCAN_INTERVAL", 30))   # env var overrides (GitHub Actions uses 30) # 3 min between scans - tune against your
                                  # broker's rate limits if you widen the universe
-QUICK_CHECK_SECONDS = 20   # between full scans, re-price OPEN trades this often (targets/stoploss alerts within ~20s)
+QUICK_CHECK_SECONDS = 10   # between full scans, re-price OPEN trades this often (targets/stoploss alerts within ~20s)
 STATUS_POLL_INTERVAL_SECONDS = 15   # how often to check Telegram for a "status" ping
 
 # ---------------------------------------------------------------------------

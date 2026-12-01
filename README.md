@@ -105,6 +105,13 @@ with the direction, 20% volume, 10% IV (off, a constant 7 points).
 - Repeat alerts on a commodity: earlier call closed, 30 minutes apart, ≤ 3 per day, a different strike after a profit.
 - The NSE bot's stretched-RSI penalty and continuation bonus are **off** (one day of NSE stock data); the rule lab tests them.
 
+## Scan only what can alert
+Only the names that can pass your caps are scanned between full scans. Every 20th scan (and the first) checks all of them; a commodity is "alertable"
+if some strike passes the per-lot cost/loss cap and the liquidity minimum. The others are skipped until the next full scan, which means fewer API calls,
+a 15-second cycle and open trades checked every 10 seconds. A name with an open trade is always scanned, and the check only skips names that could not
+alert anyway, so no alert is lost (`SCAN_ONLY_ALERTABLE`). Copper and zinc options exist too: set `INCLUDE_BASE_METALS = True` once
+`python diagnose_angelone.py COPPER ZINC` shows their lot cost and liquidity fit your caps.
+
 ## The trade plan (paper account)
 
 3 lots, 3 targets: sell one lot at T1 (+15%), T2 (+30%), T3 (+50%); stoploss −18% (moves to cost after T1, to the T1 price after T2);
