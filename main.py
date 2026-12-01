@@ -345,6 +345,11 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             return "🌙 Almost midnight - today's summary window has closed. Ask again once the next trading day starts."
         log = state["day_log"]
         signals, fills, watchlist = log["signals"], log["fills"], log["watchlist"]
+        if not signals and account:           # after a restart the in-memory list is empty: rebuild it from the trades the ledger carried over
+            for p in account.open_positions:
+                if not p.shadow and str(p.opened_at)[:10] == now.strftime("%Y-%m-%d"):
+                    signals.append({"time": str(p.opened_at)[11:16], "symbol": p.symbol, "option_type": p.option_type, "strike": p.strike,
+                                    "entry": p.entry, "score": p.score, "win_probability": p.win_probability})
         lines = [f"\U0001F4CB <b>Summary for {now:%d %b %Y}</b>"]
         if not signals and not fills and not watchlist:
             lines.append("Nothing to report yet today.")

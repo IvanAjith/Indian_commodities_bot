@@ -422,6 +422,8 @@ class PaperTradingAccount:
             old = pos.actual_pnl() if have is not None else c["was_pnl"]
             pos.lots_by_level, pos.fills, pos.booked_levels = lots_by, fills, {f.level for f in fills}
             pos.lots_remaining, pos.status, pos.t1_alerted = 0, "CLOSED", True
+            pos.t1_at, pos.t1_price = f"{today}T{c['fills'][0][1]}", c["target1"]
+            pos.peak_price = max(pos.peak_price, c["target3"])
             pos.watch_note = c["note"]
             pos.context = dict(pos.context, corrected=True, correction_note=c["note"])
             if have is None:
