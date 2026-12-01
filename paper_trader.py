@@ -29,7 +29,7 @@ class Fill:
     option_type: str
     strike: float
     expiry: str
-    level: str          # "T1", "T2", "T3", "SL", "TIME" (23:15 square-off), "TSTOP" (intraday time stop), "EXPIRY", "MANUAL"
+    level: str          # "T1", "T2", "T3", "SL", "TIME" (23:15 square-off), "TSTOP" (intraday time stop), "MOMEXIT" (trade watch exit), "EXPIRY", "MANUAL"
     lots: int
     price: float
     pnl: float
@@ -82,6 +82,10 @@ class PaperPosition:
     t1_price: float = 0.0        # price seen when Target 1 was first reached (for the "sell all at T1" comparison)
     peak_price: float = 0.0      # highest premium seen while the trade was open (to show what was given back)
     t1_alerted: bool = False    # True once the "Target 1 reached" alert has been sent
+    watch_state: str = ""        # trade watch: "", "FAVORING", "WATCH" or "EXIT" (see tradewatch.py)
+    watch_health: float = 0.0    # latest health score 0-100
+    watch_msg_at: float = 0.0    # when the last WATCH message was sent (epoch seconds)
+    watch_note: str = ""         # why the trade watch advised an exit (shown in the exit message and the journal)
     last_price: float = 0.0     # latest premium seen (carried between sessions; used to settle a position whose contract has expired)
 
     def actual_pnl(self, price: float = None) -> float:
@@ -451,6 +455,12 @@ class PaperTradingAccount:
             # Expiry: an option cannot be held past its expiry.
             elif pos.lots_remaining > 0 and self.is_expired(pos, now):
                 self._fill(pos, "EXPIRY", pos.lots_remaining, current_ltp)
+
+    def exit_position(self, pos: PaperPosition, price: float, level: str):
+        """Close the whole remaining position at `price` with the given level (used by the trade watch: level MOMEXIT)."""
+        if pos.status == "CLOSED" or pos.lots_remaining <= 0:
+            return
+        self._fill(pos, level, pos.lots_remaining, price)
 
     def manual_close(self, pos: PaperPosition, price: float):
         """Immediately closes a position at a user-supplied/observed price -

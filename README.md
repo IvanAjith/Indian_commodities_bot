@@ -158,6 +158,25 @@ Intraday calls are journalled with `strategy = intraday` and reported separately
 faster and riskier by nature - treat the first weeks as evidence-gathering. All settings are `INTRADAY_*` in `config.py` (`INTRADAY_MOMENTUM_ENABLED = False`
 turns the engine off).
 
+## Trade watch - is the move still favouring an open call?
+An alert is only the entry. `tradewatch.py` re-judges every open **alerted** call on crude mini / gas mini once a minute, on the same 5-minute picture the
+engine uses, in the direction of the trade (a put is judged on a falling market). It speaks only when something is wrong:
+
+| State | Meaning | What you get |
+|---|---|---|
+| **✅ Favoring** | momentum is aligned with the trade and the premium is progressing | **nothing** - no noise while a trade works |
+| **⚠️ Watch** | the move is not as expected: weak momentum, 5-minute EMAs turned, price back on the wrong side of VWAP, or a large part of the 75-minute window gone with little progress | a message saying what is wrong, **what the bot is waiting for** (price back above/below VWAP, or Target 1 by the time stop at HH:MM) and the **level at which it will tell you to exit** (with the approximate premium). Repeated at most every 15 minutes |
+| **🚪 Exit** | the idea has failed | "EXIT ADVISORY - exit to protect capital" with the reason, and the **paper trade is closed at that price** (`MOMEXIT`), so the journal measures the advice |
+| **✅ Back on track** | a watched trade recovered | one short message |
+
+Health (0-100) = 35% trend alignment (5/15/60-minute EMAs, VWAP side and slope) + 30% recent momentum (last 15 minutes and RSI slope, in the trade's
+direction) + 35% progress towards Target 1. Exit rules (any one): the market closed on the wrong side of VWAP twice with the 5-minute EMAs flipped and the
+premium at least 2% under entry; a peak gain of 5%+ given back by 70%+ with the EMAs flipped; 70% of the time-stop window gone with under a quarter of the way
+to Target 1 and health under 45 (no follow-through - the bot does not wait for the time stop); or health under 25 while losing. `/comstatus` lists every open
+call with its state and health. Settings: `TRADE_WATCH_*` (`TRADE_WATCH_AUTO_EXIT = False` keeps the advice but leaves the paper trade to its stop/targets).
+Silent test trades are never watched or messaged. An early exit also costs: it can close a trade that would have recovered, which is why every one is
+journalled - the weekly review will show whether following the advice beats holding.
+
 ## Scan only what can alert
 Only the names that can pass your caps are scanned between full scans. Every 20th scan (and the first) checks all of them; a commodity is "alertable"
 if some strike passes the per-lot cost/loss cap and the liquidity minimum. The others are skipped until the next full scan, which means fewer API calls,

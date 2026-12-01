@@ -22,11 +22,11 @@ import config
 
 _LEVEL_LABELS = {
     "T1": "Target 1", "T2": "Target 2", "T3": "Target 3",
-    "SL": "Stoploss", "TIME": "Time exit (square-off)", "EXPIRY": "Expiry exit", "TSTOP": "Time stop",
+    "SL": "Stoploss", "TIME": "Time exit (square-off)", "EXPIRY": "Expiry exit", "TSTOP": "Time stop", "MOMEXIT": "Momentum exit",
 }
 _LEVEL_EMOJI = {
     "T1": "✅", "T2": "✅", "T3": "\U0001F3C1",
-    "SL": "\U0001F6D1", "TIME": "⏰", "EXPIRY": "\U0001F4C5", "TSTOP": "⌛",
+    "SL": "\U0001F6D1", "TIME": "⏰", "EXPIRY": "\U0001F4C5", "TSTOP": "⌛", "MOMEXIT": "\U0001F6AA",
 }
 
 
@@ -160,6 +160,10 @@ def format_exit_message(position, level: str, lots: int, price: float) -> str:
     if level == "TIME":
         return "\n".join([f"⏰ <b>Square-off time</b> - {contract}", result(per_lot), "<b>Close the trade</b>"])
 
+    if level == "MOMEXIT":
+        return "\n".join([f"\U0001F6AA <b>Momentum exit - exit to protect capital</b> - {contract}",
+                          f"Why: {getattr(position, 'watch_note', '') or 'the move is not working'}", result(per_lot), "<b>Close the trade</b>"])
+
     if level == "TSTOP":
         return "\n".join([f"⌛ <b>Time stop</b> - {contract} (Target 1 was not reached within {config.INTRADAY_TIME_STOP_MINUTES} minutes)",
                           result(per_lot), "<b>Close the trade</b>"])
@@ -279,7 +283,7 @@ def format_trade_ledger(positions: list, live_price) -> str:
         steps += [f"{lv} ✅" for lv in ("T2", "T3") if lv in done]
         if p.status == "CLOSED":
             last = p.fills[-1].level if p.fills else ""
-            ending = {"SL": "stoploss hit", "TIME": "square-off", "TSTOP": "time stop", "EXPIRY": "expiry exit", "MANUAL": "closed manually"}.get(last)
+            ending = {"SL": "stoploss hit", "TIME": "square-off", "TSTOP": "time stop", "MOMEXIT": "momentum exit", "EXPIRY": "expiry exit", "MANUAL": "closed manually"}.get(last)
             if ending:
                 where = ""
                 if last == "SL":
@@ -365,7 +369,7 @@ def format_trades_summary(positions: list, live_price) -> str:
         booked = round(sum(f.pnl for f in p.fills), 2)
         booked_total += booked
         nets.append(booked)
-        names = {"SL": "stop", "TIME": "square-off", "TSTOP": "time stop", "EXPIRY": "expiry exit", "MANUAL": "manual close"}
+        names = {"SL": "stop", "TIME": "square-off", "TSTOP": "time stop", "MOMEXIT": "momentum exit", "EXPIRY": "expiry exit", "MANUAL": "manual close"}
         how = ", then ".join(names.get(lv, lv) for lv in dict.fromkeys(f.level for f in p.fills)) or "-"
         closed_lines.append(f"{'✅' if booked >= 0 else '❌'} {p.symbol} {fmt_strike(p.strike)} "
                             f"{p.option_type} - exits: {how} - booked {_money(booked)}")
@@ -457,6 +461,30 @@ def commands_help_text() -> str:
         f"squared off at {ses['night']['square_off']}. Commands older than {getattr(config, 'COMMAND_MAX_AGE_SECONDS', 300) // 60} "
         f"minutes are ignored.</i>"
     )
+
+
+def format_watch_message(pos, a, premium: float) -> str:
+    """WATCH: the move is not as expected. States what is wrong, what the bot is waiting for and the level at which it will say exit."""
+    pct = (premium / pos.entry - 1) * 100 if pos.entry else 0
+    return (f"⚠️ <b>Watch - {pos.symbol} {_format_expiry_short(pos.expiry)} {fmt_strike(pos.strike)} {pos.option_type}</b>\n"
+            f"The move is not as expected: " + "; ".join(a.reasons) + ".\n"
+            f"Premium ₹{premium:.2f} vs entry ₹{pos.entry:.2f} ({pct:+.1f}%), health {a.health:.0f}/100. Nothing to do yet.\n\n"
+            f"⏳ {a.wait_for[0].upper() + a.wait_for[1:]}.\n"
+            f"\U0001F6AA {a.exit_if[0].upper() + a.exit_if[1:]}.")
+
+
+def format_recovery_message(pos, a, premium: float) -> str:
+    pct = (premium / pos.entry - 1) * 100 if pos.entry else 0
+    return (f"✅ <b>Back on track - {pos.symbol} {_format_expiry_short(pos.expiry)} {fmt_strike(pos.strike)} {pos.option_type}</b>\n"
+            f"The momentum has recovered (health {a.health:.0f}/100, premium ₹{premium:.2f}, {pct:+.1f}% vs entry). Keep holding.")
+
+
+def format_exit_advisory(pos, a, premium: float, auto: bool) -> str:
+    pct = (premium / pos.entry - 1) * 100 if pos.entry else 0
+    return (f"\U0001F6AA <b>EXIT ADVISORY - {pos.symbol} {_format_expiry_short(pos.expiry)} {fmt_strike(pos.strike)} {pos.option_type}</b>\n"
+            f"{a.exit_reason[0].upper() + a.exit_reason[1:]}.\n"
+            f"Premium ₹{premium:.2f} vs entry ₹{pos.entry:.2f} ({pct:+.1f}%). Exit to protect capital."
+            + ("\n<i>The paper trade is being closed at this price.</i>" if auto else ""))
 
 
 def format_eod_check_message(pos, current_ltp: float) -> str:

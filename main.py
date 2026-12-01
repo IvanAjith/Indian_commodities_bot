@@ -27,11 +27,12 @@ from strategy import pick_reasoned_strike, build_trade_idea, _pick_strike, max_c
 from paper_trader import PaperTradingAccount
 from telegram_notifier import (
     notify_new_signals, send_telegram_message, format_exit_message, poll_status_requests,
-    format_watchlist_message, commands_help_text, format_eod_check_message, format_handover_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
+    format_watchlist_message, format_watch_message, format_recovery_message, format_exit_advisory, commands_help_text, format_eod_check_message, format_handover_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
 )
 import backtest as bt
 import gates
 import intraday
+import tradewatch
 import isolation
 import market_calendar as mc
 
@@ -312,7 +313,8 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
     def _scoreboard_text() -> str:
         lines = scoreboard_lines(state.get("scoreboard"), state.get("dormant", {}), state.get("intraday_notes"))
         at = state.get("scoreboard_at")
-        return ("\n\n\U0001F4CA <b>Why no call? (scan at " + (at.strftime("%H:%M") if at else "?") + ")</b>\n" + "\n".join(lines)) if lines else ""
+        return ((("\n\n\U0001F4CA <b>Why no call? (scan at " + (at.strftime("%H:%M") if at else "?") + ")</b>\n" + "\n".join(lines)) if lines else "")
+                + _open_trades_text())
 
     def _status_text(_arg: str = "") -> str:
         now = dt.datetime.now()
@@ -655,6 +657,65 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             except Exception as exc:
                 print(f"[monitor] intraday check for {sym} skipped: {exc}")
         return out
+
+    watch = {"at": 0.0}
+
+    def _trade_watch(snap_by_symbol, now):
+        """TRADE WATCH (see tradewatch.py): judge every open alerted call on the 5-minute picture. FAVORING says nothing; WATCH says the move is not as expected
+        and what is awaited; EXIT advises leaving (and, with TRADE_WATCH_AUTO_EXIT, closes the paper trade). Never raises."""
+        if not config.TRADE_WATCH_ENABLED or account is None or not hasattr(provider, "get_candles_5m"):
+            return
+        if time.time() - watch["at"] < config.TRADE_WATCH_INTERVAL_SECONDS:
+            return
+        watch["at"] = time.time()
+        for pos in list(account.open_positions):
+            if pos.shadow or pos.status == "CLOSED" or pos.lots_remaining <= 0 or pos.symbol not in config.INTRADAY_SYMBOLS:
+                continue
+            try:
+                snap = snap_by_symbol.get(pos.symbol)
+                leg = find_leg(snap, pos) if snap else None
+                rows5 = provider.get_candles_5m(pos.symbol)
+                if not leg or not leg.ltp or not rows5:
+                    continue
+                a = tradewatch.assess(rows5, pos.option_type, pos.entry, leg.ltp, pos.peak_price, pos.opened_at, now, pos.target1,
+                                      t1_done=pos.t1_alerted, live_price=snap.spot, delta=((pos.context or {}).get("plan") or {}).get("delta"))
+                if a.state == "UNKNOWN":
+                    continue
+                prev = pos.watch_state
+                pos.watch_health = a.health
+                if a.state == "EXIT" and prev != "EXIT":
+                    pos.watch_state, pos.watch_note = "EXIT", a.exit_reason
+                    print(f"[monitor] {now:%H:%M} - trade watch: EXIT advice for {pos.symbol} {pos.strike:g} {pos.option_type}: {a.exit_reason}")
+                    if config.TRADE_WATCH_AUTO_EXIT:
+                        account.exit_position(pos, leg.ltp, "MOMEXIT")          # its fill message carries the reason
+                    elif config.TELEGRAM_ENABLED:
+                        send_telegram_message(format_exit_advisory(pos, a, leg.ltp, False))
+                elif a.state == "WATCH":
+                    due = (time.time() - pos.watch_msg_at) >= config.TRADE_WATCH_REPEAT_MINUTES * 60
+                    if prev != "WATCH" or due:
+                        pos.watch_msg_at = time.time()
+                        print(f"[monitor] {now:%H:%M} - trade watch: WATCH {pos.symbol} {pos.strike:g} {pos.option_type}: {'; '.join(a.reasons)}")
+                        if config.TELEGRAM_ENABLED:
+                            send_telegram_message(format_watch_message(pos, a, leg.ltp))
+                    pos.watch_state = "WATCH"
+                elif a.state == "FAVORING":
+                    if prev == "WATCH" and config.TELEGRAM_ENABLED:
+                        send_telegram_message(format_recovery_message(pos, a, leg.ltp))
+                    pos.watch_state = "FAVORING"
+            except Exception as exc:
+                print(f"[monitor] trade watch for {pos.symbol} skipped: {exc}")
+
+    def _open_trades_text() -> str:
+        """One line per open alerted call for /comstatus: how it is doing according to the trade watch."""
+        rows = []
+        for p in (account.open_positions if account else []):
+            if p.shadow or p.status == "CLOSED" or p.lots_remaining <= 0:
+                continue
+            icon = {"FAVORING": "✅ favoring", "WATCH": "⚠️ watch", "EXIT": "\U0001F6AA exit"}.get(p.watch_state, "… not judged yet")
+            pct = (p.last_price / p.entry - 1) * 100 if (p.entry and p.last_price) else 0.0
+            rows.append(f"• {p.symbol} {fmt_strike(p.strike)} {p.option_type}: {icon}"
+                        + (f" (health {p.watch_health:.0f})" if p.watch_health else "") + f", premium ₹{p.last_price:.2f} vs entry ₹{p.entry:.2f} ({pct:+.1f}%)")
+        return ("\n\n\U0001F4C8 <b>Open calls</b>\n" + "\n".join(rows)) if rows else ""
 
     def _in_early_window(now: dt.datetime) -> bool:
         """True during the first config.EARLY_WINDOW_MINUTES minutes of the commodity day (counted from the first session's open)."""
@@ -1408,6 +1469,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                     leg = find_leg(snap, pos)
                     if leg:
                         account.mark_to_market(pos.symbol, pos.option_type, pos.strike, leg.ltp)
+                _trade_watch(snap_by_symbol, now)       # judge the open calls (silent while they are working)
                 print(f"[paper] running summary: {account.summary()}")
 
                 _save_state()   # open positions are re-written after every scan, so a crash loses at most one scan

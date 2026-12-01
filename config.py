@@ -546,5 +546,14 @@ INTRADAY_PLAN_T1_MIN_PCT, INTRADAY_PLAN_T1_MAX_PCT = 6.0, 22.0     # keep T1 sen
 INTRADAY_PLAN_T2_MAX_PCT, INTRADAY_PLAN_T3_MAX_PCT = 40.0, 70.0    # ... and T2/T3 too: a cheap option with a big range must not get absurd targets
 INTRADAY_PLAN_STOP_MIN_PCT, INTRADAY_PLAN_STOP_MAX_PCT = 10.0, 18.0
 INTRADAY_DEFAULT_DELTA = 0.5
+# TRADE WATCH (tradewatch.py): after a call is given, its open position is re-judged every TRADE_WATCH_INTERVAL_SECONDS on the 5-minute picture. FAVORING = say
+# nothing; WATCH = "the move is not as expected", what the bot waits for and the level at which it will say exit; EXIT = exit advisory. With
+# TRADE_WATCH_AUTO_EXIT the PAPER position follows the exit advice (level MOMEXIT), so the journal measures how good the advice is. Applies to alerted calls
+# on the INTRADAY_SYMBOLS only (silent test trades are never watched or messaged).
+TRADE_WATCH_ENABLED = True
+TRADE_WATCH_AUTO_EXIT = True
+TRADE_WATCH_INTERVAL_SECONDS = 60
+TRADE_WATCH_REPEAT_MINUTES = 15            # a WATCH message is repeated at most this often per trade (unless the state changes)
+
 # A momentum trade that has not reached Target 1 this many minutes after entry is closed at the market (the idea was a move within the hour).
 INTRADAY_TIME_STOP_MINUTES = 75
