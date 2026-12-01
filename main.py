@@ -620,7 +620,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         daily_calls = {(r.symbol, r.bias) for r in ranked_daily if r.score >= config.ALERT_SCORE}
         for snap in list(snapshots):
             sym = snap.symbol
-            if sym in state["dormant"]:
+            if sym in state["dormant"] or sym not in config.INTRADAY_SYMBOLS:
                 continue
             try:
                 base = board.get(sym)
@@ -628,8 +628,10 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 if not rows5:
                     continue
                 diag = {}
+                lv = (base.trend or {}).get("levels") or {} if base else {}
                 sig = intraday.evaluate(sym, rows5, daily_bias=base.bias if base else "NEUTRAL",
-                                        volume_ratio=base.volume_ratio if base else 1.0, oi_signal=base.oi_signal if base else "unknown", diag=diag)
+                                        volume_ratio=base.volume_ratio if base else 1.0, oi_signal=base.oi_signal if base else "unknown",
+                                        live_price=snap.spot, room_pct={"up": lv.get("room_up_pct"), "down": lv.get("room_down_pct")}, diag=diag)
                 state.setdefault("intraday_notes", {})[sym] = diag.get("text", "")
                 if sig is None or (sym, sig.bias) in daily_calls:
                     continue        # nothing intraday, or the daily-trend call in the same direction already covers it
@@ -640,13 +642,16 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                         snap_by_symbol[sym] = snap
                 if not snap.option_chain:
                     continue
-                parts = {"strategy": "intraday", **sig.stats}
+                parts = dict(sig.stats)       # includes strategy = "intraday", the triggers, every feature behind the call and the plan_atr input
                 out.append(ScreenResult(symbol=sym, bias=sig.bias, score=sig.score, spot=snap.spot, rsi_value=sig.rsi5,
                                         volume_ratio=round(float(sig.stats.get("volume_ratio", 1.0)), 2), oi_signal=str(sig.stats.get("oi_signal", "unknown")),
                                         iv_pct=50.0, trigger_reasons=list(sig.reasons), notes="intraday momentum",
                                         trend=dict(base.trend) if base else {}, parts=parts))
-                print(f"[monitor] {now:%H:%M} - intraday momentum candidate: {sym} {'call' if sig.bias == 'BULLISH' else 'put'} "
-                      f"(score {sig.score:.0f}{', counter-trend' if sig.counter_trend else ''}, impulse {sig.impulse_atr:.1f}x range).")
+                logged = state.setdefault("intraday_logged", {})
+                if time.time() - logged.get((sym, sig.bias), 0) > 600:          # one log line per candidate per ten minutes
+                    logged[(sym, sig.bias)] = time.time()
+                    print(f"[monitor] {now:%H:%M} - intraday candidate: {sym} {'call' if sig.bias == 'BULLISH' else 'put'} "
+                          f"(score {sig.score:.0f}; {', '.join(sig.triggers)}{'; AGAINST the daily trend' if sig.counter_trend else ''}).")
             except Exception as exc:
                 print(f"[monitor] intraday check for {sym} skipped: {exc}")
         return out

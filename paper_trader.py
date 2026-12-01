@@ -29,7 +29,7 @@ class Fill:
     option_type: str
     strike: float
     expiry: str
-    level: str          # "T1", "T2", "T3", "SL", "TIME" (23:15 square-off), "EXPIRY", "MANUAL"
+    level: str          # "T1", "T2", "T3", "SL", "TIME" (23:15 square-off), "TSTOP" (intraday time stop), "EXPIRY", "MANUAL"
     lots: int
     price: float
     pnl: float
@@ -435,6 +435,16 @@ class PaperTradingAccount:
                         if level == "T2" and pos.n_targets >= 3 and config.TRAIL_SL_TO_T1_AFTER_T2:
                             pos.stoploss = max(pos.stoploss, pos.target1)   # trail the stop up to Target 1
 
+            # Time stop (intraday calls only): the idea was a move within the hour - if Target 1 has not been reached by now, get out at the market.
+            if (pos.lots_remaining > 0 and not pos.t1_alerted and (pos.context or {}).get("strategy") == "intraday_momentum"
+                    and config.INTRADAY_TIME_STOP_MINUTES):
+                try:
+                    age = (now - dt.datetime.fromisoformat(pos.opened_at)).total_seconds() / 60
+                except (TypeError, ValueError):
+                    age = 0
+                if age >= config.INTRADAY_TIME_STOP_MINUTES:
+                    self._fill(pos, "TSTOP", pos.lots_remaining, current_ltp)
+                    continue
             # Square-off (night session, config.FORCE_EXIT_TIME = 23:15): close everything still open at the market price.
             if force_exit and pos.lots_remaining > 0 and not pos.held_over:
                 self._fill(pos, "TIME", pos.lots_remaining, current_ltp)

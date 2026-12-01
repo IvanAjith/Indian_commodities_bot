@@ -171,8 +171,9 @@ def diagnose(f: dict, pos=None) -> dict:
             outcome, label = "COST_STOP", "back to cost after T1 (cost-to-cost stop)"
         else:
             outcome, label = "STOP_BEFORE_T1", "stoploss hit before any target"
-    elif f["exit_level"] in ("TIME", "EXPIRY"):
-        outcome, label = "SQUARE_OFF", ("closed at the option's expiry" if f["exit_level"] == "EXPIRY" else "closed at the square-off time")
+    elif f["exit_level"] in ("TIME", "EXPIRY", "TSTOP"):
+        outcome, label = "SQUARE_OFF", {"EXPIRY": "closed at the option's expiry", "TSTOP": "closed by the time stop (Target 1 not reached in time)"}.get(
+            f["exit_level"], "closed at the square-off time")
     elif f["exit_level"] == "MANUAL":
         outcome, label = "MANUAL", "closed manually"
     else:

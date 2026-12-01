@@ -1,32 +1,46 @@
 """
 intraday.py
 -----------
-The INTRADAY MOMENTUM signal: a second source of calls, independent of the daily trend.
+The INTRADAY ENGINE: calls for moves that last 20 minutes to an hour, for the two commodities in config.INTRADAY_SYMBOLS (CRUDEOILM, NATGASMINI).
 
-Why it exists: the daily-trend bot only buys calls in a daily uptrend and puts in a daily downtrend, so a bounce inside a downtrend (crude and natural gas
-on 1 Dec 2026) can never produce a call. This module reads the 5-minute picture of the underlying future and gives a call when the market is clearly
-moving up RIGHT NOW (or a put when it is clearly moving down), whatever the daily trend says. Such a call is labelled INTRADAY MOMENTUM and, when it goes
-against the daily trend, COUNTER-TREND, and it must clear a higher bar.
+The daily-trend score can only buy WITH the daily trend, so it misses everything shorter than a day. This engine reads the 5-minute candles (and the 15- and
+60-minute bars built from them) and runs five independent strategies in each direction. The daily trend is ONE factor of the final score, never a gate.
 
-A call (the put is the exact mirror) needs ALL of:
-  1. trend      - 5-minute EMA9 above EMA20, 15-minute EMA9 above EMA20, and price above today's VWAP;
-  2. impulse    - price is at least INTRADAY_IMPULSE_ATR x the usual 15-minute range above the lowest low of the last 90 minutes
-                  (INTRADAY_IMPULSE_ATR_COUNTER when it goes against the daily trend);
-  3. breakout   - the last close is above the highest high of the four 15-minute bars before the current one (a real higher high, not a drift);
-  4. not chased - no blow-off: the last 30 minutes moved no more than INTRADAY_MAX_SPIKE_ATR x the usual range, price is within INTRADAY_MAX_VWAP_ATR x the
-                  usual range of VWAP, and the 5-minute RSI is not beyond INTRADAY_RSI_MAX;
-  5. activity   - volume is at least INTRADAY_MIN_VOLUME_RATIO of what is usual by this time of day;
-  6. open interest does not point against the trade.
-Then a 0-100 score (impulse 35%, trend/extremes 25%, volume 20%, open interest 20%) must reach INTRADAY_ALERT_SCORE. Everything here is plain arithmetic on
-the candles, so it can be replayed on the journal and tuned from data. Pure functions, no API calls.
+STRATEGIES (each returns a trigger with a strength of 0-100, or None with a plain-language status of how close it was):
+  breakout    momentum breakout: a move of >= impulse_atr x the usual 15-minute range off the last 90 minutes' extreme, with EMAs/VWAP aligned, that has just
+              broken the high/low of the previous hour.
+  pullback    trend pullback: an established intraday trend (15-minute EMAs, ADX >= 20, +DI/-DI, price on the right side of VWAP) dips back to the 5-minute
+              EMA20 or VWAP, RSI cools, and the first bar that resumes the trend appears. The classic "buy the dip in an uptrend".
+  levelbreak  level breakout: a fresh close beyond the previous day's high/low or the last 4 hours' range, on a real bar with a volume surge.
+  vwapflip    VWAP reclaim: price spent most of the last 90 minutes on one side of VWAP, then closed twice on the other side with the 5-minute EMAs
+              crossed and the 15-minute MACD histogram turning - a trend change.
+  fade        exhaustion fade: a stretched move AGAINST the daily trend is sold/bought back WITH it (a rally in a daily downtrend that is overbought on the
+              5/15-minute picture and shows a rejection bar becomes a put; the mirror becomes a call).
+
+SCORE (0-100) = 40% best trigger (+8 for each further strategy that agrees) + 15% multi-timeframe alignment (5/15/60-minute EMAs, VWAP side and slope)
+              + 12% trend strength (ADX) + 10% volume (time-of-day adjusted) + 8% open interest + 15% daily trend (agrees 90 / neutral 55 / against 25),
+              minus 10 when there is little room to the next daily level.
+VETOES (a call is never given): market too quiet for an option to move; blow-off spike in the last 30 minutes; trend strategies on an extreme RSI;
+volume under the floor; open interest pointing the other way; a call AGAINST the daily trend with only one weak trigger.
+
+Everything is plain arithmetic on the candles, so every feature of every call is journalled and the whole thing can be replayed and re-tuned from data.
+Pure functions: no API calls, no clock.
 """
 
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 import config
-from indicators import ema, rsi
+from indicators import adx, bollinger_z, ema, macd, rsi
+
+
+@dataclass
+class Trigger:
+    name: str
+    pts: float
+    reason: str
 
 
 @dataclass
@@ -35,18 +49,20 @@ class IntradaySignal:
     bias: str                 # "BULLISH" (buy a call) or "BEARISH" (buy a put)
     score: float
     reasons: list = field(default_factory=list)
+    triggers: list = field(default_factory=list)       # names of the strategies that fired
     rsi5: float = 50.0
-    impulse_atr: float = 0.0  # the impulse in units of the usual 15-minute range
     atr15: float = 0.0
-    vwap: float = 0.0
     counter_trend: bool = False
-    stats: dict = field(default_factory=dict)
+    stats: dict = field(default_factory=dict)          # every feature behind the call (journalled)
 
 
 OI_AGREES = {"BULLISH": ("long_buildup", "short_covering"), "BEARISH": ("short_buildup", "long_unwinding")}
 OI_AGAINST = {"BULLISH": ("short_buildup", "long_unwinding"), "BEARISH": ("long_buildup", "short_covering")}
+LABELS = {"breakout": "Momentum breakout", "pullback": "Trend pullback", "levelbreak": "Level breakout", "vwapflip": "VWAP reclaim",
+          "fade": "Exhaustion fade"}
 
 
+# ---- candles ------------------------------------------------------------------------------------------------------------------
 def candle_frame(rows) -> pd.DataFrame:
     """[[timestamp, o, h, l, c, v], ...] (Angel One's candle shape) -> DataFrame indexed by candle start time. Bad rows are dropped."""
     recs = []
@@ -57,138 +73,393 @@ def candle_frame(rows) -> pd.DataFrame:
             continue
     if not recs:
         return pd.DataFrame(columns=["o", "h", "l", "c", "v"])
-    df = pd.DataFrame(recs, columns=["t", "o", "h", "l", "c", "v"]).drop_duplicates("t").set_index("t").sort_index()
-    return df
+    return pd.DataFrame(recs, columns=["t", "o", "h", "l", "c", "v"]).drop_duplicates("t").set_index("t").sort_index()
 
 
-def to_15m(df5: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate 5-minute candles to 15-minute bars (bars start on :00/:15/:30/:45, as MCX candles do)."""
+def resample(df5: pd.DataFrame, rule: str) -> pd.DataFrame:
     if df5.empty:
         return df5
-    out = df5.resample("15min").agg({"o": "first", "h": "max", "l": "min", "c": "last", "v": "sum"})
+    out = df5.resample(rule).agg({"o": "first", "h": "max", "l": "min", "c": "last", "v": "sum"})
     return out.dropna(subset=["c"])
 
 
+def to_15m(df5: pd.DataFrame) -> pd.DataFrame:
+    return resample(df5, "15min")
+
+
 def _clamp(x, lo=0.0, hi=100.0):
-    return max(lo, min(hi, x))
+    return max(lo, min(hi, float(x)))
 
 
-def evaluate(symbol: str, rows5, daily_bias: str = "NEUTRAL", volume_ratio: float = 1.0, oi_signal: str = "unknown", diag: dict = None):
-    """Return the strongest IntradaySignal for this commodity, or None. `rows5` are 5-minute candles (several days, so the EMAs have history);
-    `daily_bias` is the daily-trend bias ("BULLISH"/"BEARISH"/"NEUTRAL"); `volume_ratio` the time-of-day-adjusted volume ratio; `oi_signal` the
-    screener's open-interest reading. `diag`, if given, is filled with {"text": plain-language reason why there is no call (how far the closest
-    direction got), "up"/"down": the same per direction} for the /comstatus scoreboard."""
-    fails = {}
+# ---- features -----------------------------------------------------------------------------------------------------------------
+def compute_features(df5: pd.DataFrame, live_price=None):
+    """Everything the strategies look at, from the 5-minute candles (several days). None if there is not enough data."""
+    df5 = df5.copy()
+    if len(df5) < 60:
+        return None
+    if live_price and live_price > 0:                    # patch the live price into the latest candle so the picture is current
+        i = df5.index[-1]
+        df5.loc[i, "c"] = float(live_price)
+        df5.loc[i, "h"] = max(float(df5.loc[i, "h"]), float(live_price))
+        df5.loc[i, "l"] = min(float(df5.loc[i, "l"]), float(live_price))
+    today = df5.index[-1].date()
+    d5 = df5[df5.index.date == today]
+    if len(d5) < config.INTRADAY_MIN_CANDLES_TODAY:
+        return None
+    df15, df60 = to_15m(df5), resample(df5, "60min")
+    if len(df15) < 40:
+        return None
+    f = {}
+    c5, h5, l5, v5 = df5["c"], df5["h"], df5["l"], df5["v"]
+    f["last"] = float(c5.iloc[-1])
+    # VWAP of today as a series
+    tp = (d5["h"] + d5["l"] + d5["c"]) / 3
+    cumv = d5["v"].cumsum()
+    vwap_s = ((tp * d5["v"]).cumsum() / cumv.replace(0, np.nan)).fillna(tp.expanding().mean())
+    f["vwap"] = float(vwap_s.iloc[-1])
+    f["vwap_slope"] = float(vwap_s.iloc[-1] - vwap_s.iloc[max(-7, -len(vwap_s))])           # change over the last 30 minutes
+    f["closes_today"] = d5["c"].to_numpy()
+    f["vwap_series"] = vwap_s.to_numpy()
+    f["atr5"] = float((h5 - l5).tail(14).mean())
+    f["atr15"] = float((df15["h"] - df15["l"]).tail(14).mean())
+    f["atr15_pct"] = f["atr15"] / f["last"] * 100 if f["last"] else 0.0
+    e9_5, e20_5 = ema(c5, 9), ema(c5, 20)
+    f["e5"] = float(e9_5.iloc[-1] - e20_5.iloc[-1])
+    f["e5_prev"] = float(e9_5.iloc[-13] - e20_5.iloc[-13])                                 # an hour ago
+    f["ema20_5_series"] = e20_5.iloc[-len(d5):].to_numpy()
+    c15 = df15["c"]
+    f["e15"] = float(ema(c15, 9).iloc[-1] - ema(c15, 20).iloc[-1])
+    if len(df60) >= 22:
+        c60 = df60["c"]
+        f["e60"] = float(ema(c60, 9).iloc[-1] - ema(c60, 20).iloc[-1])
+    else:
+        f["e60"] = None
+    rs5 = rsi(c5)
+    f["rsi5"] = float(rs5.iloc[-1])
+    f["rsi5_series"] = rs5.to_numpy()
+    f["rsi15"] = float(rsi(c15).iloc[-1])
+    a, pdi, mdi = adx(df15["h"], df15["l"], df15["c"])
+    f["adx15"], f["plus_di"], f["minus_di"] = float(a.iloc[-1]), float(pdi.iloc[-1]), float(mdi.iloc[-1])
+    _, _, hist = macd(c15)
+    f["macd_hist"], f["macd_hist_prev"] = float(hist.iloc[-1]), float(hist.iloc[-2])
+    f["bb_z15"] = float(bollinger_z(c15).iloc[-1])
+    f["day_high"], f["day_low"] = float(d5["h"].max()), float(d5["l"].min())
+    prior = df5[df5.index.date < today]
+    f["prev_high"] = float(prior["h"].iloc[-174:].max()) if len(prior) else None
+    f["prev_low"] = float(prior["l"].iloc[-174:].min()) if len(prior) else None
+    f["prev_close"] = float(prior["c"].iloc[-1]) if len(prior) else None
+    # 90-minute window and the four bars before the current 15-minute bar
+    w = df15.tail(6)
+    f["win_low"], f["win_high"] = float(w["l"].min()), float(w["h"].max())
+    p4 = df15.iloc[-5:-1]
+    f["prev4_high"], f["prev4_low"] = (float(p4["h"].max()), float(p4["l"].min())) if len(p4) == 4 else (None, None)
+    f["move30"] = float(df15["c"].iloc[-1] - df15["o"].iloc[-2]) if len(df15) >= 2 else 0.0      # net move over the last two 15-minute bars
+    # 4-hour range before the last three 5-minute bars
+    base = df5.iloc[-51:-3]
+    f["donch_high"], f["donch_low"] = (float(base["h"].max()), float(base["l"].min())) if len(base) >= 30 else (None, None)
+    # volume surge: the last three 5-minute bars against the twelve before them
+    f["vol_surge"] = float(v5.iloc[-3:].mean() / max(v5.iloc[-15:-3].mean(), 1e-9)) if v5.iloc[-15:-3].mean() > 0 else 1.0
+    last_bar = df5.iloc[-1]
+    prev_bar = df5.iloc[-2]
+    f["last_bar"] = (float(last_bar["o"]), float(last_bar["h"]), float(last_bar["l"]), float(last_bar["c"]))
+    f["prev_bar"] = (float(prev_bar["o"]), float(prev_bar["h"]), float(prev_bar["l"]), float(prev_bar["c"]))
+    f["bar_ranges"] = (float(df5["h"].iloc[-1] - df5["l"].iloc[-1]))
+    f["d5_lows"] = d5["l"].to_numpy()
+    f["d5_highs"] = d5["h"].to_numpy()
+    f["d5_closes"] = d5["c"].to_numpy()
+    return f
+
+
+# ---- strategies ---------------------------------------------------------------------------------------------------------------
+def _wick(bar, up: bool):
+    """Share of the bar's range that is rejection wick: the UPPER wick when judging a top (up=True), the lower wick for a bottom."""
+    o, h, l, c = bar
+    rng = max(h - l, 1e-9)
+    return (h - max(o, c)) / rng if up else (min(o, c) - l) / rng
+
+
+def s_breakout(f, up, tune, counter):
+    s = 1 if up else -1
+    atr = f["atr15"]
+    need = tune["impulse_atr"] * (1.33 if counter else 1.0)
+    if not (s * f["e5"] > 0 and s * f["e15"] > 0 and s * (f["last"] - f["vwap"]) > 0):
+        return None, "5/15-minute EMAs and VWAP are not aligned"
+    impulse = (f["last"] - f["win_low"]) if up else (f["win_high"] - f["last"])
+    imp = impulse / atr
+    if imp < need:
+        return None, f"aligned, but the 90-minute move is {max(imp, 0):.1f}x the usual range (needs {need:.1f}x)"
+    if f["prev4_high"] is None:
+        return None, "not enough bars"
+    broke = f["last"] > f["prev4_high"] if up else f["last"] < f["prev4_low"]
+    if not broke:
+        return None, f"moved {imp:.1f}x but has not broken the last hour's {'high' if up else 'low'}"
+    pts = _clamp(60 + 35 * (imp - need))
+    return Trigger("breakout", pts, f"momentum {'up' if up else 'down'}: {impulse:,.1f} points in 90 minutes ({imp:.1f}x the usual 15-minute range), "
+                                    f"broke the last hour's {'high' if up else 'low'}"), f"fired ({imp:.1f}x)"
+
+
+def s_pullback(f, up, tune, counter):
+    s = 1 if up else -1
+    di_ok = f["plus_di"] > f["minus_di"] if up else f["minus_di"] > f["plus_di"]
+    if not (s * f["e15"] > 0 and s * (f["last"] - f["vwap"]) > 0 and f["adx15"] >= 20 and di_ok):
+        return None, f"no established {'up' if up else 'down'}trend to pull back in (15-minute ADX {f['adx15']:.0f}, needs 20+ with trend and VWAP aligned)"
+    n = 8
+    lows, highs = f["d5_lows"][-n - 1:-1], f["d5_highs"][-n - 1:-1]
+    ema20 = f["ema20_5_series"][-n - 1:-1]
+    vw = f["vwap_series"][-n - 1:-1]
+    band = 0.25 * f["atr5"]
+    if len(lows) < n:
+        return None, "not enough bars today"
+    if up:
+        touched_ema = bool(np.any(lows <= ema20 + band))
+        touched_vwap = bool(np.any(lows <= vw + band))
+        structure = float(lows.min()) - f["vwap"] >= -0.5 * f["atr15"]
+    else:
+        touched_ema = bool(np.any(highs >= ema20 - band))
+        touched_vwap = bool(np.any(highs >= vw - band))
+        structure = f["vwap"] - float(highs.max()) >= -0.5 * f["atr15"]
+    if not (touched_ema or touched_vwap):
+        return None, "trend is intact but price has not pulled back to the 5-minute EMA20 / VWAP"
+    rs = f["rsi5_series"][-n - 1:-1]
+    rsi_min = float(rs.min()) if up else float(rs.max())
+    if (up and rsi_min > 52) or ((not up) and rsi_min < 48):
+        return None, "touched the average but momentum never cooled (RSI stayed strong)"
+    if not structure:
+        return None, "the pullback broke too far through VWAP - trend structure is damaged"
+    pb = f["prev_bar"]
+    resumed = (f["last"] > pb[1]) if up else (f["last"] < pb[2])
+    if not resumed or (f["rsi5"] - rsi_min) * s < 6:
+        return None, "pulled back and cooled, waiting for the first bar that resumes the trend"
+    pts = 72 + (8 if f["adx15"] >= 25 else 0) + (10 if touched_vwap else 0)
+    return Trigger("pullback", _clamp(pts), f"pullback in a {'up' if up else 'down'}trend: touched the "
+                                            f"{'VWAP' if touched_vwap else '5-minute EMA20'}, RSI cooled to {rsi_min:.0f}, trend resumed (15-minute ADX {f['adx15']:.0f})"), "fired"
+
+
+def s_levelbreak(f, up, tune, counter):
+    s = 1 if up else -1
+    closes = f["d5_closes"]
+    if len(closes) < 7:
+        return None, "not enough bars today"
+    levels = []
+    if up:
+        if f["prev_high"] is not None:
+            levels.append(("the previous day's high", f["prev_high"]))
+        if f["donch_high"] is not None:
+            levels.append(("the last 4 hours' high", f["donch_high"]))
+        broke = [(nm, lv) for nm, lv in levels if f["last"] > lv and float(np.max(closes[-7:-3])) <= lv]
+    else:
+        if f["prev_low"] is not None:
+            levels.append(("the previous day's low", f["prev_low"]))
+        if f["donch_low"] is not None:
+            levels.append(("the last 4 hours' low", f["donch_low"]))
+        broke = [(nm, lv) for nm, lv in levels if f["last"] < lv and float(np.min(closes[-7:-3])) >= lv]
+    if not broke:
+        return None, f"no fresh break of the previous day's / 4-hour {'high' if up else 'low'}"
+    if f["bar_ranges"] < 0.8 * f["atr5"] and abs(f["last_bar"][3] - f["last_bar"][0]) < 0.5 * f["atr5"]:
+        return None, "broke a level on a weak bar - waiting for a real one"
+    if f["vol_surge"] < 1.3:
+        return None, f"broke a level but volume did not surge ({f['vol_surge']:.1f}x)"
+    prev_day = any("previous" in nm for nm, _ in broke)
+    pts = 66 + (12 if prev_day else 0) + (8 if f["adx15"] >= 20 else 0)
+    names = " and ".join(nm for nm, _ in broke)
+    return Trigger("levelbreak", _clamp(pts), f"broke {names} with a volume surge ({f['vol_surge']:.1f}x)"), "fired"
+
+
+def s_vwapflip(f, up, tune, counter):
+    s = 1 if up else -1
+    closes, vw = f["d5_closes"], f["vwap_series"][-len(f["d5_closes"]):]
+    if len(closes) < 20:
+        return None, "not enough bars today"
+    recent_c, recent_v = closes[-18:], vw[-18:]
+    opposite = int(np.sum(s * (recent_c - recent_v) < 0))
+    if opposite < 12:
+        return None, f"price was not on the other side of VWAP for most of the last 90 minutes ({opposite} of 18 bars)"
+    if not (s * (closes[-1] - vw[-1]) > 0 and s * (closes[-2] - vw[-2]) > 0):
+        return None, "has not yet closed twice on the new side of VWAP"
+    if not (s * f["e5"] > 0 and s * f["e5_prev"] <= 0.1 * f["atr5"]):
+        return None, "the 5-minute EMAs have not crossed within the last hour"
+    if not (s * f["macd_hist"] > -1e-9 or f["macd_hist"] > f["macd_hist_prev"]):
+        return None, "the 15-minute MACD is not turning"
+    flipped = s * f["macd_hist"] > 0 >= s * f["macd_hist_prev"]
+    pts = 64 + (10 if flipped else 0) + (6 if s * (f["vwap_slope"]) > 0 else 0)
+    return Trigger("vwapflip", _clamp(pts), f"trend change: reclaimed VWAP after {opposite} of the last 18 bars on the other side, EMAs crossed"
+                                            f"{', MACD flipped' if flipped else ', MACD turning'}"), "fired"
+
+
+def s_fade(f, up, tune, daily_bias):
+    """up=True: buy a CALL after a stretched DROP, but only in a daily UPtrend (buy the dip). up=False: buy a PUT after a stretched RALLY in a daily DOWNtrend."""
+    need_daily = "BULLISH" if up else "BEARISH"
+    if daily_bias != need_daily:
+        return None, f"a fade needs the daily trend to be {need_daily.lower()}"
+    stretched = (f["bb_z15"] <= -2.0 or f["rsi15"] <= 30) if up else (f["bb_z15"] >= 2.0 or f["rsi15"] >= 70)
+    if not stretched:
+        return None, f"not stretched enough to fade (15-minute RSI {f['rsi15']:.0f}, {f['bb_z15']:+.1f} sigma)"
+    ext = (f["vwap"] - f["last"]) if up else (f["last"] - f["vwap"])
+    if ext < 1.2 * f["atr15"]:
+        return None, "stretched, but not far enough from VWAP"
+    recent = f["rsi5_series"][-6:]                                   # an extreme reading in the last half hour (the rejection itself cools it)
+    if (up and float(np.min(recent)) > 28) or ((not up) and float(np.max(recent)) < 72):
+        return None, "waiting for the 5-minute RSI to reach an extreme"
+    pb, lb = f["prev_bar"], f["last_bar"]
+    turning = (lb[3] > pb[1]) if up else (lb[3] < pb[2])
+    wick = max(_wick(lb, not up), _wick(pb, not up)) >= 0.45
+    if not (turning and wick):
+        return None, "stretched, waiting for a rejection bar that turns the move"
+    pts = 72 + (8 if abs(f["bb_z15"]) >= 2.0 else 0) + (8 if f["vol_surge"] >= 1.3 else 0)
+    return Trigger("fade", _clamp(pts), f"exhaustion {'drop' if up else 'rally'} ({f['bb_z15']:+.1f} sigma, 15-minute RSI {f['rsi15']:.0f}) with a rejection bar, "
+                                         f"faded WITH the {need_daily.lower()} daily trend"), "fired"
+
+
+# ---- composite ----------------------------------------------------------------------------------------------------------------
+def alignment_pts(f, up) -> float:
+    s = 1 if up else -1
+    checks = [s * f["e5"] > 0, s * f["e15"] > 0, s * (f["last"] - f["vwap"]) > 0, s * f["vwap_slope"] > 0]
+    if f["e60"] is not None:
+        checks.append(s * f["e60"] > 0)
+    return 100.0 * sum(checks) / len(checks)
+
+
+def strength_pts(f, up) -> float:
+    base = _clamp((f["adx15"] - 15) / 20 * 100)
+    di_ok = f["plus_di"] > f["minus_di"] if up else f["minus_di"] > f["plus_di"]
+    return base if di_ok else base * 0.5
+
+
+def evaluate(symbol, rows5, daily_bias="NEUTRAL", volume_ratio=1.0, oi_signal="unknown", live_price=None, room_pct=None, diag=None, tuning=None):
+    """Return the strongest IntradaySignal for this commodity, or None.
+      rows5       5-minute candles, several days;  daily_bias  "BULLISH"/"BEARISH"/"NEUTRAL" from the daily-trend score
+      volume_ratio  time-of-day-adjusted volume ratio;  oi_signal  the screener's open-interest reading
+      live_price  the latest traded price (patched into the last candle);  room_pct  {"up": %, "down": %} to the next daily level, or None
+      diag        if given, filled with {"text": plain-language status for /comstatus, "up"/"down": per-strategy status}"""
+    tune = dict(config.INTRADAY_DEFAULT_TUNING)
+    tune.update(config.INTRADAY_TUNING.get(symbol, {}))
+    if tuning:
+        tune.update(tuning)
     if diag is not None:
         diag["text"] = "not enough 5-minute candles yet"
-    df5 = candle_frame(rows5)
-    if len(df5) < 40:
+    f = compute_features(candle_frame(rows5), live_price)
+    if f is None or f["atr15"] <= 0:
         return None
-    today = df5.index[-1].date()
-    d5_today = df5[df5.index.date == today]
-    if len(d5_today) < config.INTRADAY_MIN_CANDLES_TODAY:
-        return None
-    df15 = to_15m(df5)
-    if len(df15) < 22:
-        return None
-    last = float(df5["c"].iloc[-1])
-    c5, c15 = df5["c"], df15["c"]
-    e5 = ema(c5, 9).iloc[-1] - ema(c5, 20).iloc[-1]
-    e15 = ema(c15, 9).iloc[-1] - ema(c15, 20).iloc[-1]
-    tp = (d5_today["h"] + d5_today["l"] + d5_today["c"]) / 3
-    vol = d5_today["v"].sum()
-    vwap = float((tp * d5_today["v"]).sum() / vol) if vol > 0 else float(tp.mean())
-    atr15 = float((df15["h"] - df15["l"]).tail(14).mean())
-    if atr15 <= 0:
-        return None
-    rsi5 = float(rsi(c5).iloc[-1])
-    win = df15.tail(6)                                   # the last 90 minutes
-    prev4 = df15.iloc[-5:-1]                             # the four bars before the current one
-    day_high, day_low = float(d5_today["h"].max()), float(d5_today["l"].min())
-    prior = df5[df5.index.date < today]
-    prev_high = float(prior["h"].iloc[-174:].max()) if len(prior) else None     # about the previous day (174 five-minute candles = 14.5 h)
-    prev_low = float(prior["l"].iloc[-174:].min()) if len(prior) else None
-
-    best = None
+    W = config.INTRADAY_WEIGHTS
+    results, notes = [], {"up": {}, "down": {}}
+    veto_text = None
+    if f["atr15_pct"] < tune["min_atr15_pct"]:
+        veto_text = f"market too quiet for an option to move (15-minute range {f['atr15_pct']:.2f}% of price, needs {tune['min_atr15_pct']:.2f}%)"
     for up in (True, False):
+        key = "up" if up else "down"
         bias = "BULLISH" if up else "BEARISH"
-        word = "up" if up else "down"
         counter = (daily_bias == "BEARISH" and up) or (daily_bias == "BULLISH" and not up)
-        # 1 trend
-        if not ((e5 > 0) == up and (e15 > 0) == up and ((last > vwap) == up)):
-            fails[bias] = (1, f"5-minute trend {'up' if e5 > 0 else 'down'}, 15-minute {'up' if e15 > 0 else 'down'}, price "
-                              f"{'above' if last > vwap else 'below'} VWAP - not aligned for a {'call' if up else 'put'}")
+        trig = []
+        for fn in (s_breakout, s_pullback, s_levelbreak, s_vwapflip):
+            t, status = fn(f, up, tune, counter)
+            notes[key][fn.__name__[2:]] = status
+            if t:
+                trig.append(t)
+        t, status = s_fade(f, up, tune, daily_bias)
+        notes[key]["fade"] = status
+        if t:
+            trig.append(t)
+        if not trig:
             continue
-        # 2 impulse
-        impulse = (last - float(win["l"].min())) if up else (float(win["h"].max()) - last)
-        imp = impulse / atr15
-        need = config.INTRADAY_IMPULSE_ATR_COUNTER if counter else config.INTRADAY_IMPULSE_ATR
-        if imp < need:
-            fails[bias] = (2, f"{'up' if up else 'down'} trend is aligned but the move is only {max(imp, 0):.1f}x the usual 15-minute range (needs {need:g}x)")
+        best = max(trig, key=lambda x: x.pts)
+        fade_only = all(t.name == "fade" for t in trig)
+        # vetoes
+        spike = (f["move30"] if up else -f["move30"]) / f["atr15"]
+        if not fade_only:
+            if spike > config.INTRADAY_MAX_SPIKE_ATR:
+                results.append(("veto", key, f"{key} move is a spike ({spike:.1f}x the usual range in 30 minutes) - not chasing a blow-off"))
+                continue
+            if abs(f["last"] - f["vwap"]) > config.INTRADAY_MAX_VWAP_ATR * f["atr15"]:
+                results.append(("veto", key, f"{key} move is stretched far from VWAP - not chasing it"))
+                continue
+            if (up and f["rsi5"] > config.INTRADAY_RSI_MAX) or ((not up) and f["rsi5"] < 100 - config.INTRADAY_RSI_MAX):
+                results.append(("veto", key, f"{key} move is overextended (5-minute RSI {f['rsi5']:.0f})"))
+                continue
+        if volume_ratio < tune["min_volume_ratio"]:
+            results.append(("veto", key, f"{key} setup ({LABELS[best.name]}) but volume is only {volume_ratio:.1f}x usual (needs {tune['min_volume_ratio']:g}x)"))
             continue
-        # 3 breakout
-        if len(prev4) < 4:
-            continue
-        broke = last > float(prev4["h"].max()) if up else last < float(prev4["l"].min())
-        if not broke:
-            fails[bias] = (3, f"{'up' if up else 'down'} move of {imp:.1f}x range has not yet broken the last hour's {'high' if up else 'low'}")
-            continue
-        # 4 not chased
-        last30 = float(df15["c"].iloc[-1]) - float(df15["o"].iloc[-2]) if len(df15) >= 2 else 0.0      # net move over the last two 15-minute bars
-        spike = (last30 if up else -last30) / atr15
-        if spike > config.INTRADAY_MAX_SPIKE_ATR:
-            fails[bias] = (4, f"{'up' if up else 'down'} move is a spike ({spike:.1f}x the usual range in 30 minutes) - not chasing a blow-off")
-            continue
-        if abs(last - vwap) > config.INTRADAY_MAX_VWAP_ATR * atr15:
-            fails[bias] = (4, f"{'up' if up else 'down'} move is stretched ({abs(last - vwap) / atr15:.1f}x range from VWAP) - not chasing it")
-            continue
-        if (up and rsi5 > config.INTRADAY_RSI_MAX) or ((not up) and rsi5 < 100 - config.INTRADAY_RSI_MAX):
-            fails[bias] = (4, f"{'up' if up else 'down'} move is overextended (5-minute RSI {rsi5:.0f}) - not chasing it")
-            continue
-        # 5 activity
-        if volume_ratio < config.INTRADAY_MIN_VOLUME_RATIO:
-            fails[bias] = (5, f"{'up' if up else 'down'} move qualifies but volume is only {volume_ratio:.1f}x usual (needs {config.INTRADAY_MIN_VOLUME_RATIO:g}x)")
-            continue
-        # 6 open interest
         if oi_signal in OI_AGAINST[bias]:
-            fails[bias] = (6, f"{'up' if up else 'down'} move qualifies but open interest points the other way ({oi_signal.replace('_', ' ')})")
+            results.append(("veto", key, f"{key} setup ({LABELS[best.name]}) but open interest points the other way ({oi_signal.replace('_', ' ')})"))
+            continue
+        if counter and len(trig) < 2 and best.pts < config.INTRADAY_COUNTER_MIN_TRIGGER:
+            results.append(("veto", key, f"{key} setup ({LABELS[best.name]}) goes against the daily trend and only one strategy of strength {best.pts:.0f} agrees "
+                                         f"(needs two, or {config.INTRADAY_COUNTER_MIN_TRIGGER})"))
             continue
         # score
-        impulse_pts = _clamp(60 + 35 * (imp - need))     # exactly the required move = 60 points; each extra unit of range adds 35
-        near_extreme = (last >= day_high - 0.25 * atr15) if up else (last <= day_low + 0.25 * atr15)
-        beyond_prev = (prev_high is not None and last > prev_high) if up else (prev_low is not None and last < prev_low)
-        trend_pts = 70 + (15 if near_extreme else 0) + (15 if beyond_prev else 0)
-        volume_pts = _clamp((volume_ratio - 1) * 60 + 40)
-        oi_pts = 80.0 if oi_signal in OI_AGREES[bias] else 45.0
-        score = round(0.35 * impulse_pts + 0.25 * trend_pts + 0.20 * volume_pts + 0.20 * oi_pts, 1)
-        reasons = [
-            f"intraday momentum {word}: price moved {impulse:,.1f} {word} in 90 minutes, {imp:.1f}x the usual 15-minute range",
-            f"5-minute and 15-minute EMA9 {'above' if up else 'below'} EMA20, price {'above' if up else 'below'} the day's average (VWAP {vwap:,.1f})",
-            f"broke the recent {'high' if up else 'low'} of the last hour",
-        ]
-        if near_extreme:
-            reasons.append(f"at the day's {'high' if up else 'low'}")
-        if beyond_prev:
-            reasons.append(f"beyond the previous day's {'high' if up else 'low'}")
+        trig_comp = _clamp(best.pts + 8 * (len(trig) - 1))
+        align = 70.0 if fade_only else alignment_pts(f, up)          # a fade is against the short-term trend by design: judged on the stretch itself
+        strength = strength_pts(f, up) if not fade_only else 60.0
+        vol_pts = _clamp((volume_ratio - 1) * 60 + 40)
+        oi_pts = 80.0 if oi_signal in OI_AGREES[bias] else 50.0
+        daily_pts = 90.0 if daily_bias == bias else (25.0 if counter else 55.0)
+        score = (W["trigger"] * trig_comp + W["alignment"] * align + W["strength"] * strength + W["volume"] * vol_pts
+                 + W["oi"] * oi_pts + W["daily"] * daily_pts)
+        room = (room_pct or {}).get(key)
+        low_room = room is not None and room < tune["min_room_pct"]
+        if low_room:
+            score -= 10
+        score = round(score, 1)
+        reasons = [t.reason for t in sorted(trig, key=lambda x: -x.pts)]
         if counter:
-            reasons.append(f"COUNTER-TREND: the daily trend is {daily_bias.lower()}, so this needed a bigger move ({need:g}x)")
-        sig = IntradaySignal(symbol=symbol, bias=bias, score=score, reasons=reasons, rsi5=round(rsi5, 1), impulse_atr=round(imp, 2),
-                             atr15=round(atr15, 2), vwap=round(vwap, 2), counter_trend=counter,
-                             stats={"impulse": round(impulse, 2), "impulse_atr": round(imp, 2), "atr15": round(atr15, 2), "vwap": round(vwap, 2),
-                                    "rsi5": round(rsi5, 1), "day_high": day_high, "day_low": day_low, "near_extreme": bool(near_extreme),
-                                    "beyond_prev_day": bool(beyond_prev), "counter_trend": bool(counter), "daily_bias": daily_bias,
-                                    "volume_ratio": round(float(volume_ratio), 2), "oi_signal": oi_signal})
-        if best is None or sig.score > best.score:
-            best = sig
-        if sig.score < config.INTRADAY_ALERT_SCORE:
-            fails[bias] = (7, f"{'up' if up else 'down'} move qualifies but scores {sig.score:.0f} of the {config.INTRADAY_ALERT_SCORE:.0f} needed")
+            reasons.append(f"AGAINST the {daily_bias.lower()} daily trend, so it needed {'two strategies' if len(trig) > 1 else 'a very strong one'} to agree")
+        elif daily_bias == bias:
+            reasons.append(f"agrees with the {daily_bias.lower()} daily trend")
+        if low_room:
+            reasons.append(f"little room: the next daily level is only {room:.2f}% away (score reduced)")
+        sig = IntradaySignal(symbol=symbol, bias=bias, score=score, reasons=reasons, triggers=[t.name for t in trig],
+                             rsi5=round(f["rsi5"], 1), atr15=round(f["atr15"], 3), counter_trend=counter,
+                             stats={"strategy": "intraday", "triggers": [t.name for t in trig], "trigger_pts": round(best.pts, 1),
+                                    "alignment": round(align, 1), "strength": round(strength, 1), "volume_pts": round(vol_pts, 1),
+                                    "oi_pts": oi_pts, "daily_pts": daily_pts, "daily_bias": daily_bias, "counter_trend": bool(counter),
+                                    "atr15": round(f["atr15"], 3), "atr15_pct": round(f["atr15_pct"], 3), "adx15": round(f["adx15"], 1),
+                                    "rsi5": round(f["rsi5"], 1), "rsi15": round(f["rsi15"], 1), "bb_z15": round(f["bb_z15"], 2),
+                                    "vwap": round(f["vwap"], 3), "last": round(f["last"], 3), "day_high": f["day_high"], "day_low": f["day_low"],
+                                    "volume_ratio": round(float(volume_ratio), 2), "oi_signal": oi_signal,
+                                    "vol_surge": round(f["vol_surge"], 2), "room_pct": room, "low_room": bool(low_room),
+                                    "plan_atr": {"atr15": round(f["atr15"], 3)}})
+        results.append(("sig", key, sig))
+    sigs = [r[2] for r in results if r[0] == "sig"]
+    best = max(sigs, key=lambda x: x.score) if sigs else None
+    if veto_text:                                             # the market is too quiet: no call whatever the strategies say
+        if diag is not None:
+            diag.update(notes)
+            diag["text"] = veto_text
+        return None
     if best is not None and best.score >= config.INTRADAY_ALERT_SCORE:
         if diag is not None:
-            diag["text"] = f"CALL SIGNAL: {best.reasons[0]}" if best.bias == "BULLISH" else f"PUT SIGNAL: {best.reasons[0]}"
+            diag.update(notes)
+            diag["text"] = f"{'CALL' if best.bias == 'BULLISH' else 'PUT'} SIGNAL ({', '.join(LABELS[t] for t in best.triggers)}), score {best.score:.0f}"
         return best
-    if diag is not None and fails:
-        level, text = max(fails.values(), key=lambda t: t[0])
-        diag["text"] = text
-    elif diag is not None:
-        diag["text"] = "no clear intraday direction"
+    if diag is not None:
+        diag.update(notes)
+        if best is not None:
+            diag["text"] = (f"{'call' if best.bias == 'BULLISH' else 'put'} setup ({', '.join(LABELS[t] for t in best.triggers)}) scores "
+                            f"{best.score:.0f} of the {config.INTRADAY_ALERT_SCORE:.0f} needed")
+        else:
+            vetoes = [r[2] for r in results if r[0] == "veto"]
+            if vetoes:
+                diag["text"] = vetoes[0]
+            else:
+                # no strategy fired: show how close the best direction is (trend aligned first)
+                pick = "up" if (f["e5"] > 0) == (f["e15"] > 0) == (f["last"] > f["vwap"]) and f["e5"] > 0 else "down"
+                if not ((f["e5"] > 0) == (f["e15"] > 0) == ((f["last"] > f["vwap"]))):
+                    diag["text"] = "no clear intraday direction (5-minute, 15-minute and VWAP disagree)"
+                else:
+                    st = notes[pick]
+                    nearest = [v for v in (st.get("pullback"), st.get("breakout"), st.get("levelbreak")) if v]
+                    diag["text"] = f"{pick}side: " + "; ".join(nearest[:2])
     return None
+
+
+# ---- trade plan for these calls -----------------------------------------------------------------------------------------------
+def plan_percentages(entry: float, delta: float, atr15: float):
+    """Premium % for the three targets and the stop of an intraday call, sized from the CURRENT 15-minute range: an underlying move of k x atr15 gains about
+    delta x k x atr15 of premium. Returns {"t1": %, "t2": %, "t3": %, "sl": %} (all positive numbers)."""
+    delta = delta if (delta and 0.1 <= delta <= 0.95) else config.INTRADAY_DEFAULT_DELTA
+    k1, k2, k3 = config.INTRADAY_PLAN_ATR
+    pct = lambda k: delta * k * atr15 / entry * 100.0
+    t1 = _clamp(pct(k1), config.INTRADAY_PLAN_T1_MIN_PCT, config.INTRADAY_PLAN_T1_MAX_PCT)
+    t2 = max(pct(k2), t1 * 1.7)
+    t3 = max(pct(k3), t2 * 1.5)
+    sl = _clamp(pct(config.INTRADAY_PLAN_STOP_ATR), config.INTRADAY_PLAN_STOP_MIN_PCT, config.INTRADAY_PLAN_STOP_MAX_PCT)
+    return {"t1": round(t1, 1), "t2": round(t2, 1), "t3": round(t3, 1), "sl": round(sl, 1)}

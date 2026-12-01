@@ -509,19 +509,40 @@ EARLY_MAX_ALERTS = None
 
 
 # ---------------------------------------------------------------------------
-# Intraday momentum - a second source of calls (added 1 Dec 2026, see intraday.py)
+# Intraday engine (added 1 Dec 2026; rebuilt the same evening as a multi-strategy engine, see intraday.py)
 # ---------------------------------------------------------------------------
-# The daily-trend score only gives a call in the direction of the DAILY trend, so a bounce inside a downtrend can never produce one. Intraday momentum
-# reads the 5-minute picture and gives a call (or put) when the market is clearly moving that way right now, whatever the daily trend says. Its alerts are
-# labelled "INTRADAY MOMENTUM" (and "COUNTER-TREND" against the daily trend), are journalled with strategy = "intraday", and are reported separately in the
-# weekly review. Same trade plan, caps and gates as the daily-trend calls so the two can be compared fairly.
+# The daily-trend score (the NSE bot's logic) only buys WITH the daily trend, so it cannot catch a move that lasts 20 minutes to an hour. This engine
+# watches ONLY the two commodities below on the 5/15/60-minute picture and combines several strategies (momentum breakout, trend pullback, level
+# breakout, VWAP reclaim, exhaustion fade) into one score. The daily trend is ONE factor of that score (15%), never a gate: a strong intraday setup can
+# score high against it, a weak one cannot ride on it. Alerts are labelled with the strategies that fired and tracked as strategy = "intraday".
 INTRADAY_MOMENTUM_ENABLED = True
+INTRADAY_SYMBOLS = ["CRUDEOILM", "NATGASMINI"]       # the only names this engine looks at (the full-size contracts are the same markets)
 INTRADAY_ALERT_SCORE = 70.0
-INTRADAY_IMPULSE_ATR = 1.5            # the move off the 90-minute low/high, in units of the usual 15-minute range, with the daily trend
-INTRADAY_IMPULSE_ATR_COUNTER = 2.0    # ... and against it (a counter-trend call must show more)
-INTRADAY_MAX_SPIKE_ATR = 3.0          # never chase a blow-off: the last 30 minutes may move at most this many 'usual 15-minute ranges'
-INTRADAY_MAX_VWAP_ATR = 7.0           # ... and price stays within this many ranges of the day's average (VWAP lags, so a healthy trend drifts away from it)
-INTRADAY_RSI_MAX = 80                 # 5-minute RSI limit (calls: at most this; puts: at least 100 minus this)
-INTRADAY_MIN_VOLUME_RATIO = 0.8       # time-of-day-adjusted volume must be at least this
-INTRADAY_MIN_CANDLES_TODAY = 6        # at least 30 minutes of today's 5-minute candles
-INTRADAY_CANDLE_REFRESH_SECONDS = 60  # the 5-minute candles are re-read at most this often per commodity
+INTRADAY_MIN_CANDLES_TODAY = 6                       # at least 30 minutes of today's 5-minute candles
+INTRADAY_CANDLE_REFRESH_SECONDS = 45                 # 5-minute candles re-read at most this often per commodity (the live price is patched into the last one)
+INTRADAY_COUNTER_MIN_TRIGGER = 85                    # a call AGAINST the daily trend needs two strategies firing, or one this strong
+INTRADAY_MAX_SPIKE_ATR = 3.0                         # never chase a blow-off: the last 30 minutes may move at most this many "usual 15-minute ranges"
+INTRADAY_MAX_VWAP_ATR = 7.0                          # ... and price stays within this many ranges of the day's average
+INTRADAY_RSI_MAX = 82                                # 5-minute RSI limit for the trend strategies (calls: at most this; puts: at least 100 minus this)
+# Weights of the composite score (sum 1.0)
+INTRADAY_WEIGHTS = {"trigger": 0.40, "alignment": 0.15, "strength": 0.12, "volume": 0.10, "oi": 0.08, "daily": 0.15}
+# Tuning per instrument. impulse_atr: the move off the 90-minute extreme, in usual 15-minute ranges, that a breakout needs; min_atr15_pct: below this
+# 15-minute range (% of price) the market is too quiet for an option to move; min_room_pct: room to the next daily level below which the score is cut;
+# min_volume_ratio: time-of-day volume floor. Starting points from the structure of each market (natural gas swings more per % than crude) - the
+# journal records every feature of every call, so these are meant to be re-tuned from data.
+INTRADAY_TUNING = {
+    "CRUDEOILM":  {"impulse_atr": 1.5, "min_atr15_pct": 0.10, "min_room_pct": 0.35, "min_volume_ratio": 0.8},
+    "NATGASMINI": {"impulse_atr": 1.6, "min_atr15_pct": 0.18, "min_room_pct": 0.60, "min_volume_ratio": 0.8},
+}
+INTRADAY_DEFAULT_TUNING = {"impulse_atr": 1.6, "min_atr15_pct": 0.12, "min_room_pct": 0.50, "min_volume_ratio": 0.8}
+
+# Trade plan for intraday calls: sized from the CURRENT 15-minute range, not the fixed +15/+30/+50% / -18% of the daily-trend calls (an ATM option
+# would need a >1% crude move for +15% - far more than a 20-60 minute move gives). Underlying moves (in usual 15-minute ranges) are turned into
+# premium % with the option's delta. Stop: the structure is wrong if price goes INTRADAY_PLAN_STOP_ATR against you.
+INTRADAY_PLAN_ATR = (1.0, 1.8, 3.0)                  # T1, T2, T3 underlying moves
+INTRADAY_PLAN_STOP_ATR = 1.2
+INTRADAY_PLAN_T1_MIN_PCT, INTRADAY_PLAN_T1_MAX_PCT = 6.0, 22.0     # keep T1 sensible whatever delta/range say
+INTRADAY_PLAN_STOP_MIN_PCT, INTRADAY_PLAN_STOP_MAX_PCT = 10.0, 18.0
+INTRADAY_DEFAULT_DELTA = 0.5
+# A momentum trade that has not reached Target 1 this many minutes after entry is closed at the market (the idea was a move within the hour).
+INTRADAY_TIME_STOP_MINUTES = 75

@@ -22,11 +22,11 @@ import config
 
 _LEVEL_LABELS = {
     "T1": "Target 1", "T2": "Target 2", "T3": "Target 3",
-    "SL": "Stoploss", "TIME": "Time exit (square-off)", "EXPIRY": "Expiry exit",
+    "SL": "Stoploss", "TIME": "Time exit (square-off)", "EXPIRY": "Expiry exit", "TSTOP": "Time stop",
 }
 _LEVEL_EMOJI = {
     "T1": "✅", "T2": "✅", "T3": "\U0001F3C1",
-    "SL": "\U0001F6D1", "TIME": "⏰", "EXPIRY": "\U0001F4C5",
+    "SL": "\U0001F6D1", "TIME": "⏰", "EXPIRY": "\U0001F4C5", "TSTOP": "⌛",
 }
 
 
@@ -78,11 +78,18 @@ def format_signal_message(idea) -> str:
     # the 55-88% "estimate" is a stretch of the DAILY-trend score; it means nothing for an intraday-momentum call, so none is shown
     prob_line = ("" if ctx.get("strategy") == "intraday_momentum" else
                  f"\U0001F4C8 Est. success probability: {idea.win_probability:.0f}% <i>(heuristic, not a guarantee)</i>\n")
-    label = ""
+    label, plan_line = "", ""
     if ctx.get("strategy") == "intraday_momentum":
-        counter = (ctx.get("score_parts") or {}).get("counter_trend")
-        label = ("⚡ <b>INTRADAY MOMENTUM call</b>" + (" - <b>COUNTER-TREND</b> (against the daily trend: a faster, riskier trade)" if counter else "")
-                 + "\n<i>Based on the last 90 minutes of price, not the daily trend.</i>\n")
+        from intraday import LABELS
+        sp = ctx.get("score_parts") or {}
+        counter = sp.get("counter_trend")
+        names = " + ".join(LABELS.get(t, t) for t in (sp.get("triggers") or [])) or "momentum"
+        label = (f"⚡ <b>INTRADAY - {names}</b>" + (" - <b>against the daily trend</b>: faster and riskier" if counter else "")
+                 + "\n<i>A move expected within the hour, read from the 5/15/60-minute picture; the daily trend is one input, not the rule.</i>\n")
+        pl = ctx.get("plan")
+        if pl:
+            plan_line = (f"\U0001F9EE Plan sized from the current range (about {pl['atr15']:.2f} per 15 minutes, delta {pl['delta']:.2f}): "
+                         f"T1 +{pl['t1']:g}%, stop -{pl['sl']:g}%. If Target 1 is not reached in {config.INTRADAY_TIME_STOP_MINUTES} minutes, exit at the market.\n\n")
     return (
         f"\U0001F6A8\U0001F6A8 <b>ENTRY ALERT - BUY NOW</b> \U0001F6A8\U0001F6A8\n"
         f"{label}"
@@ -93,6 +100,7 @@ def format_signal_message(idea) -> str:
         f"\U0001F3AF Target 2: ₹{idea.target2:.2f}\n"
         f"{t3_line}"
         f"\U0001F6D1 Stoploss: ₹{idea.stoploss:.2f}\n\n"
+        f"{plan_line}"
         f"\U0001F4E6 Lot size {idea.lot_size} | 1 lot costs ₹{idea.entry * idea.lot_size:,.0f} | "
         f"max loss at SL ≈ ₹{(idea.entry - idea.stoploss) * idea.lot_size:,.0f} per lot "
         f"(₹{idea.entry * idea.lot_size * (config.STOPLOSS_PCT + 2 * config.PAPER_SLIPPAGE_PCT) / 100:,.0f} worst case with slippage)\n\n"
@@ -149,6 +157,10 @@ def format_exit_message(position, level: str, lots: int, price: float) -> str:
 
     if level == "TIME":
         return "\n".join([f"⏰ <b>Square-off time</b> - {contract}", result(per_lot), "<b>Close the trade</b>"])
+
+    if level == "TSTOP":
+        return "\n".join([f"⌛ <b>Time stop</b> - {contract} (Target 1 was not reached within {config.INTRADAY_TIME_STOP_MINUTES} minutes)",
+                          result(per_lot), "<b>Close the trade</b>"])
 
     if level == "EXPIRY":
         return "\n".join([f"\U0001F4C5 <b>Expiry exit</b> - {contract} (option is about to expire)", result(per_lot), "<b>Close the trade</b>"])
@@ -265,7 +277,7 @@ def format_trade_ledger(positions: list, live_price) -> str:
         steps += [f"{lv} ✅" for lv in ("T2", "T3") if lv in done]
         if p.status == "CLOSED":
             last = p.fills[-1].level if p.fills else ""
-            ending = {"SL": "stoploss hit", "TIME": "square-off", "EXPIRY": "expiry exit", "MANUAL": "closed manually"}.get(last)
+            ending = {"SL": "stoploss hit", "TIME": "square-off", "TSTOP": "time stop", "EXPIRY": "expiry exit", "MANUAL": "closed manually"}.get(last)
             if ending:
                 where = ""
                 if last == "SL":
@@ -351,7 +363,7 @@ def format_trades_summary(positions: list, live_price) -> str:
         booked = round(sum(f.pnl for f in p.fills), 2)
         booked_total += booked
         nets.append(booked)
-        names = {"SL": "stop", "TIME": "square-off", "EXPIRY": "expiry exit", "MANUAL": "manual close"}
+        names = {"SL": "stop", "TIME": "square-off", "TSTOP": "time stop", "EXPIRY": "expiry exit", "MANUAL": "manual close"}
         how = ", then ".join(names.get(lv, lv) for lv in dict.fromkeys(f.level for f in p.fills)) or "-"
         closed_lines.append(f"{'✅' if booked >= 0 else '❌'} {p.symbol} {fmt_strike(p.strike)} "
                             f"{p.option_type} - exits: {how} - booked {_money(booked)}")

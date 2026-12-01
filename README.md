@@ -1,12 +1,17 @@
 # MCX Commodity Options Signal Bot (paper-trading stage)
 
-The commodity version of the NSE F&O options signal bot. After the Indian market closes, it watches **MCX** options on crude oil, natural
-gas, gold and silver, sends **Telegram alerts** when a setup lines up (entry, three targets, stoploss, lot size, reasons) into the
-**same Telegram chat as the NSE bot**, and **paper-trades** every signal with a virtual ₹10 lakh account so you can measure whether the
-rules work before risking money.
+The commodity version of the NSE F&O options signal bot. After the Indian market closes, it watches **MCX** options, sends **Telegram alerts**
+when a setup lines up (entry, targets, stoploss, lot size, reasons) into the **same Telegram chat as the NSE bot**, and **paper-trades** every
+signal with a virtual ₹10 lakh account so you can measure whether the rules work before risking money.
+
+Two sources of calls run side by side, and the journal tells them apart:
+1. **The intraday engine** - built for this bot, for the two commodities that fit the budget, **crude oil mini and natural gas mini**. Five strategies on the
+   5/15/60-minute picture catch moves of 20 minutes to an hour; the daily trend is one input, not the rule. See "The intraday engine".
+2. **The daily-trend score** - the NSE bot's logic: a call only with the daily trend. Slower and more selective.
 
 - Runs **free on GitHub Actions**, in its own repository. **Never places real orders.**
-- The "score" is how many technical conditions lined up, **not** a win probability. The only real accuracy number is the paper-trade log.
+- The "score" is how many technical conditions lined up, **not** a win probability. The only real accuracy number is the paper-trade log (the weekly review
+  compares the strategies).
 - **Everything is squared off at 23:15** - nothing is held overnight - and **new calls stop at 21:45**, 90 minutes earlier, so every trade
   has time to play out.
 
@@ -100,22 +105,48 @@ with the direction, 20% volume, 10% IV (off, a constant 7 points).
   `EARLY_MAX_ALERTS`, but it is off): what matters is that each one is good. A call that is rejected is tracked silently, so the journal and the rule lab
   show what the rule did.
 
-- **70+** → full entry alert; **65-69.9 and rising** → one 👀 heads-up per commodity; **60-69.9** → paper-traded silently for learning.
+- **70+** → full entry alert; **65-69.9 and rising** → one 👀 heads-up per commodity; **60-69.9** → paper-traded silently for learning. (This is the
+  *daily-trend* source. The *intraday engine* below is a second, independent source of calls.)
 - Loss cap ₹4,000 and cost cap ₹35,000 per lot, else a cheaper strike (≤ 2 strikes from ATM) or the signal is skipped.
 - No alert against the day's move (> 0.5% against the trade vs yesterday's close) - *inherited from the NSE bot, untested on commodities*.
 - Repeat alerts on a commodity: earlier call closed, 30 minutes apart, ≤ 3 per day, a different strike after a profit.
 - The NSE bot's stretched-RSI penalty and continuation bonus are **off** (one day of NSE stock data); the rule lab tests them.
 
-## Intraday momentum calls (a second source of calls)
-The daily-trend score only buys calls in a daily uptrend and puts in a daily downtrend, so a bounce inside a downtrend (crude and natural gas on 1 Dec)
-can never produce a call. `intraday.py` reads the **5-minute candles** of the underlying and gives a call (or put) when the market is clearly moving that way
-right now, whatever the daily trend says. A call needs **all** of: 5-minute and 15-minute EMA9 on the right side of EMA20 and price on the right side of the
-day's VWAP; a move of at least 1.5× the usual 15-minute range off the last 90 minutes' low/high (**2×** when it goes against the daily trend); a fresh break of
-the last hour's high/low; no blow-off (the last 30 minutes at most 3× the usual range, RSI not extreme); volume at least 0.8× normal by this time of day; open
-interest not pointing the other way; and a score of 70. These alerts say **⚡ INTRADAY MOMENTUM call** (and **COUNTER-TREND** against the daily trend), show no
-probability estimate, are journalled with `strategy = intraday`, and are reported separately in the weekly review and the nightly note. Same plan, caps and
-liquidity checks as the daily-trend calls. `/comstatus` shows, per commodity, why there is no call and how close the intraday check was. A counter-trend call
-is faster and riskier by nature - treat the first weeks as evidence-gathering. Settings: `INTRADAY_*` in `config.py` (`INTRADAY_MOMENTUM_ENABLED = False` turns it off).
+## The intraday engine (calls for moves of 20 minutes to an hour)
+The daily-trend score (the NSE bot's logic) only buys **with the daily trend**, so it cannot catch a bounce inside a downtrend or any move shorter than a
+day - both crude and natural gas were in daily downtrends on 1 Dec, yet moved up for hours. So there is a second, **independent engine** (`intraday.py`) that
+watches **only CRUDEOILM and NATGASMINI** on the **5-, 15- and 60-minute** picture and combines several strategies into one score. **The daily trend is one
+input (15% of the score), never a gate.** Calls are labelled with the strategies that fired, e.g. "⚡ INTRADAY - Momentum breakout + Level breakout".
+
+**Five strategies**, each run in both directions (the plain-language status of every one is in `/comstatus`):
+
+| Strategy | Fires when |
+|---|---|
+| **Momentum breakout** | price has moved at least 1.5x the usual 15-minute range off the last 90 minutes' low/high, with the 5/15-minute EMAs and VWAP aligned, and has just broken the last hour's high/low |
+| **Trend pullback** | an established intraday trend (15-minute EMAs, ADX 20+, +DI/-DI, VWAP side) dips back to the 5-minute EMA20 or VWAP, RSI cools, and the first bar that resumes the trend appears - "buy the dip in an uptrend" |
+| **Level breakout** | a fresh close beyond the previous day's high/low or the last 4 hours' range, on a real bar with a volume surge |
+| **VWAP reclaim** | price spent most of the last 90 minutes on one side of VWAP, then closes twice on the other side with the 5-minute EMAs crossed and the 15-minute MACD turning - a trend change |
+| **Exhaustion fade** | a stretched move *against* the daily trend (Bollinger/RSI extreme, rejection bar) is faded *with* it: a rally in a daily downtrend becomes a put, a drop in a daily uptrend becomes a call |
+
+**One score (0-100, alert at 70)** = 40% best strategy (+8 for each further one that agrees) + 15% multi-timeframe alignment (5/15/60-minute EMAs, VWAP side
+and slope) + 12% trend strength (ADX) + 10% volume (time-of-day adjusted) + 8% open interest + **15% daily trend** (agrees 90 / neutral 55 / against 25), minus
+10 when there is little room to the next daily level. A call **against** the daily trend must show more: a bigger breakout, and either two strategies agreeing
+or one very strong.
+
+**Vetoes** (no call whatever the score): a market too quiet for an option to move; a blow-off spike in the last 30 minutes; the trend strategies on an extreme
+5-minute RSI; volume under the floor; open interest pointing the other way. Then the usual checks (cost cap, liquidity, one open call per commodity, repeat rules).
+
+**Tuned per instrument** (`INTRADAY_TUNING`): natural gas moves more per % than crude, so it has its own breakout size, "too quiet" floor and room-to-level
+limit. These are reasoned starting points - **every feature of every call is journalled** (`score_parts`), so they can be re-tuned from data.
+
+**A plan sized for these moves.** The daily-trend calls use a fixed +15/+30/+50% target and -18% stop, which an ATM option would need a >1% crude move to
+reach - far more than a 20-60 minute move gives. Intraday calls size their targets and stop from the **current 15-minute range** through the option's delta
+(T1 about 1 range, T2 1.8, T3 3; stop 1.2 ranges), clamped to T1 6-22% and stop 10-18%, and they have a **time stop**: if Target 1 is not reached within
+75 minutes, the trade is closed at the market (the idea was a move within the hour). The alert shows the sizing.
+
+Intraday calls are journalled with `strategy = intraday` and reported separately in the weekly review and the nightly note. A call against the daily trend is
+faster and riskier by nature - treat the first weeks as evidence-gathering. All settings are `INTRADAY_*` in `config.py` (`INTRADAY_MOMENTUM_ENABLED = False`
+turns the engine off).
 
 ## Scan only what can alert
 Only the names that can pass your caps are scanned between full scans. Every 20th scan (and the first) checks all of them; a commodity is "alertable"
@@ -184,7 +215,8 @@ NSE-hours guard · `market_calendar.py`, `holiday_notice.py` · `journal.py`, `r
 - **Not yet verified live on MCX** (instrument-master fields, strike scale, quote fields, `traded_today`) until `diagnose_angelone.py` has run.
 - **Does not cover MCX 09:00-15:30**, and a few minutes at the 21:25 hand-over have no stop checking.
 - Polling, not streaming. Real MCX option spreads can exceed the 1% paper slippage; commodity options are often thinner than NSE index options.
-- Direction comes from the **daily** trend plus the live price; the bot does not know about EIA, Fed or OPEC events.
+- The intraday engine's thresholds are reasoned starting points tested on designed data, not yet on weeks of real crude and gas - expect to re-tune them from the
+  journal. Neither source knows about scheduled events (EIA inventories, Fed, OPEC); around them spreads widen and moves can be sudden.
 - OI change is measured from the bot's first reading in each session - weak early on.
 - If the evening job is killed before pushing the hand-over, its open trades are lost with the runner (the failure message says so).
 - Angel One may restrict API access by IP; GitHub runners change IP each run (the NSE bot lives with the same).

@@ -211,6 +211,19 @@ def pick_reasoned_strike(snapshot: UnderlyingSnapshot, option_type: str, exclude
     return {"leg": q, "reasons": reasons, "delta": round(delta, 2), "steps": steps}
 
 
+def _delta_for(snapshot: UnderlyingSnapshot, leg: OptionQuote) -> float:
+    """The option's delta estimated from its neighbouring strikes (INTRADAY_DEFAULT_DELTA when it cannot be estimated)."""
+    try:
+        side = sorted((q for q in snapshot.option_chain if q.option_type == leg.option_type and q.expiry == leg.expiry), key=lambda q: q.strike)
+        i = next(k for k, q in enumerate(side) if q.strike == leg.strike)
+        d = _estimate_delta(side, i, leg.option_type)
+        if 0.1 <= d <= 0.95:
+            return d
+    except Exception:
+        pass
+    return config.INTRADAY_DEFAULT_DELTA
+
+
 def build_trade_idea(snapshot: UnderlyingSnapshot, screen_result: ScreenResult, leg: OptionQuote = None,
                      strike_pick: dict = None) -> TradeIdea | None:
     """leg / strike_pick: use this contract instead of the default at-the-money one (see pick_reasoned_strike)."""
@@ -224,11 +237,21 @@ def build_trade_idea(snapshot: UnderlyingSnapshot, screen_result: ScreenResult, 
         return None
 
     entry = leg.ltp
-    target1 = round(entry * (1 + config.TARGET_PCT_T1 / 100), 2)
-    target2 = round(entry * (1 + config.TARGET_PCT_T2 / 100), 2)
+    pct_t1, pct_t2, pct_t3, pct_sl = config.TARGET_PCT_T1, config.TARGET_PCT_T2, config.TARGET_PCT_T3, config.STOPLOSS_PCT
+    plan_note = None
+    atr15 = ((getattr(screen_result, "parts", {}) or {}).get("plan_atr") or {}).get("atr15")
+    if (getattr(screen_result, "parts", {}) or {}).get("strategy") == "intraday" and atr15:
+        # intraday calls: targets/stop sized from the CURRENT 15-minute range through the option's delta (see intraday.plan_percentages)
+        import intraday as _intraday
+        delta = _delta_for(snapshot, leg)
+        plan = _intraday.plan_percentages(entry, delta, float(atr15))
+        pct_t1, pct_t2, pct_t3, pct_sl = plan["t1"], plan["t2"], plan["t3"], plan["sl"]
+        plan_note = {"delta": round(delta, 2), "atr15": float(atr15), **plan}
+    target1 = round(entry * (1 + pct_t1 / 100), 2)
+    target2 = round(entry * (1 + pct_t2 / 100), 2)
     n_targets = plan_for(snapshot.symbol)[1]
-    target3 = round(entry * (1 + config.TARGET_PCT_T3 / 100), 2) if n_targets >= 3 else 0.0
-    stoploss = round(entry * (1 - config.STOPLOSS_PCT / 100), 2)
+    target3 = round(entry * (1 + pct_t3 / 100), 2) if n_targets >= 3 else 0.0
+    stoploss = round(entry * (1 - pct_sl / 100), 2)
 
     reasons = screen_result.trigger_reasons or [
         f"RSI {screen_result.rsi_value}", f"OI: {screen_result.oi_signal}",
@@ -268,6 +291,7 @@ def build_trade_idea(snapshot: UnderlyingSnapshot, screen_result: ScreenResult, 
             "trend_daily": dict(getattr(screen_result, "trend", {}) or {}),
             "rules_version": config.RULES_VERSION,
             **({"strike_pick": list(strike_pick["reasons"]), "variant": "reasoned_strike"} if strike_pick else {}),
+            **({"plan": plan_note} if plan_note else {}),
         },
     )
 
