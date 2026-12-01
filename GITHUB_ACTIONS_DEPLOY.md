@@ -11,6 +11,8 @@ Two jobs per trading day (GitHub stops a job after 6 hours):
 | **evening** | 15:30 → 21:25 | scans and alerts; at the end saves its open trades for the night job |
 | **night** | 21:30 → 23:25 | picks the trades up; last new alert 21:45; **square-off 23:15**; final summary |
 
+A timer that fires at the wrong hour (for example because of a time-zone slip in cron-job.org) is harmless: a run may only start inside the commodity hours, otherwise it logs "outside the commodity hours" and exits without logging in or sending anything.
+
 ## One-time setup (you do this; secrets are never shared in chat)
 
 1. Repo **Settings → Secrets and variables → Actions → New repository secret** - add six **copies** of values the NSE bot already uses:

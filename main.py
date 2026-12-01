@@ -171,7 +171,7 @@ def job_limit_end(session_end, started_at, limit_minutes=None):
 
 
 def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, session_end: str = None,
-                skip_if_closed: bool = False, already_alerted: list = None):
+                skip_if_closed: bool = False, already_alerted: list = None, enforce_nse_guard: bool = False):
     """Runs continuously, re-scanning every config.MONITOR_INTERVAL_SECONDS
     while the market is open. Unlike --mode watchlist (a single snapshot),
     this only alerts on setups NOT already alerted on today, so you get a
@@ -889,6 +889,11 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
     try:
         while True:
             now = dt.datetime.now()
+            if enforce_nse_guard and isolation.in_nse_hours(now):
+                # tripwire: this bot must never be running while the NSE bot's day is on (shared Angel One key and Telegram bot)
+                print(f"[monitor] {now:%H:%M} - the NSE bot's hours have begun: stopping so it is not disturbed.")
+                _end_session()
+                break
             if session_end and now.strftime("%H:%M") >= session_end:
                 _end_session()
                 break
@@ -1301,7 +1306,13 @@ if __name__ == "__main__":
 
     if not args.mock:
         isolation.refuse_during_nse_hours("the commodity bot")   # exits quietly: no login, no Telegram, nothing
-    session_name = args.session or config.session_for_clock(dt.datetime.now().strftime("%H:%M"))
+    if args.session or args.mock:
+        session_name = args.session or config.session_for_clock(dt.datetime.now().strftime("%H:%M"))
+    else:
+        session_name = config.startable_session(dt.datetime.now().strftime("%H:%M"))
+        if session_name is None:     # a timer fired at an odd hour: do nothing (no login, no Telegram)
+            raise SystemExit(f"[main] {dt.datetime.now():%H:%M} IST is outside the commodity hours "
+                             f"({config.SESSIONS['evening']['open']}-{config.SESSIONS['night']['end']}); nothing to start.")
     session_cfg = config.apply_session(session_name)
     if args.session_end is None:
         args.session_end = session_cfg["end"]
@@ -1323,4 +1334,4 @@ if __name__ == "__main__":
     elif args.mode == "monitor":
         run_monitor(provider, use_paper=args.paper, max_cycles=args.max_cycles,
                     session_end=args.session_end, skip_if_closed=args.skip_if_closed,
-                    already_alerted=args.already_alerted.split(","))
+                    already_alerted=args.already_alerted.split(","), enforce_nse_guard=not args.mock)

@@ -40,7 +40,7 @@ later get a second static IP and a second API key, a morning session can be adde
 
 | Shared on purpose | Why it is safe |
 |---|---|
-| Angel One **API key and login** | The two bots never run at the same time: this one refuses to start on weekdays 09:00-15:20 (code guard `isolation.py` + workflow guard), the NSE bot ends at 15:12. Its next login is the next morning. |
+| Angel One **API key and login** | The two bots never run at the same time: a run may **start** only between 10 minutes before a session opens and its end (15:20-21:25 and 21:20-23:25 IST), so a mis-set timer firing at an odd hour starts nothing; it also **stops itself** if the NSE bot's hours begin while it runs. It refuses to start on weekdays 09:00-15:20 (code guard `isolation.py` + workflow guard), the NSE bot ends at 15:12. Its next login is the next morning. |
 | **Telegram bot and chat** | Both only talk while running; they are never running together. Every message from this bot starts with **🛢 MCX**. Commands use a `com` prefix (below), and the NSE bot silently ignores any command it doesn't know. |
 
 | Kept completely apart | |

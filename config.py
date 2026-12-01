@@ -453,6 +453,20 @@ def session_for_clock(hhmm: str) -> str:
     return later[0][1] if later else next(iter(SESSIONS))
 
 
+def startable_session(hhmm: str, lead_minutes: int = 10):
+    """The session that may START at this clock time, or None. A session may start from `lead_minutes` before it opens until it ends - never
+    earlier. This is what stops a mis-set timer (say one that fires at 03:00) from starting a bot that would sit idle into the NSE bot's hours."""
+    m = lambda t: int(t[:2]) * 60 + int(t[3:])
+    now = m(hhmm)
+    for name, sess in SESSIONS.items():                       # inside a session's own window first
+        if m(sess["open"]) <= now < m(sess["end"]):
+            return name
+    for name, sess in SESSIONS.items():                       # then the few minutes before one opens
+        if m(sess["open"]) - lead_minutes <= now < m(sess["open"]):
+            return name
+    return None
+
+
 def day_open() -> str:
     """The first session's open time (the commodity day starts here)."""
     return min(s["open"] for s in SESSIONS.values())

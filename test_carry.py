@@ -67,6 +67,16 @@ class DayTests(unittest.TestCase):
             self.assertLess(h(v["end"]) - h(v["open"]), 358, name)
         self.assertEqual((config.session_for_clock("15:31"), config.session_for_clock("21:31")), ("evening", "night"))
 
+    def test_a_run_may_only_start_inside_commodity_hours(self):
+        st = config.startable_session
+        for odd in ("00:30", "03:00", "09:15", "14:00", "15:10", "23:25", "23:45"):
+            self.assertIsNone(st(odd), odd)                   # a mis-set timer starts nothing
+        self.assertEqual((st("15:20"), st("15:30"), st("21:10"), st("21:22"), st("21:26")), ("evening", "evening", "evening", "evening", "night"))
+        self.assertEqual((st("21:30"), st("23:10")), ("night", "night"))
+        # whatever may start never falls inside the NSE bot's hours
+        for hhmm in ("15:20", "15:30", "21:30"):
+            self.assertFalse(isolation.in_nse_hours(at(hhmm, dt.date(2026, 11, 30))))
+
     def test_apply_session_sets_square_off_only_for_night(self):
         config.apply_session("night")
         self.assertEqual((config.FORCE_EXIT_TIME, config.FINAL_SESSION, config.NO_ALERTS_AFTER), ("23:15", True, "21:45"))

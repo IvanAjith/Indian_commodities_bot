@@ -64,12 +64,19 @@ jobs:
           fi
           sess=$(python3 - <<PY
           import os, config
-          s = os.environ.get("INPUT_SESSION") or config.session_for_clock("$now")
-          if s not in config.SESSIONS:
+          s = os.environ.get("INPUT_SESSION") or config.startable_session("$now") or ""
+          if s and s not in config.SESSIONS:
               raise SystemExit("unknown session " + s)
           print(s)
           PY
           )
+          if [ -z "$sess" ]; then
+            echo "go=false" >> "$GITHUB_OUTPUT"
+            echo "session=none" >> "$GITHUB_OUTPUT"
+            echo "end=00:00" >> "$GITHUB_OUTPUT"
+            echo "It is $now IST - outside the commodity hours (15:15-23:25). Nothing to start."
+            exit 0
+          fi
           end=$(python3 -c "import config; print(config.SESSIONS['$sess']['end'])")
           if [ -n "$INPUT_SESSION_END" ]; then end="$INPUT_SESSION_END"; fi
           echo "session=$sess" >> "$GITHUB_OUTPUT"
