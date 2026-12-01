@@ -86,6 +86,8 @@ class PaperPosition:
     seen_low: float = 0.0
     watch_state: str = ""        # trade watch: "", "FAVORING", "WATCH" or "EXIT" (see tradewatch.py)
     watch_health: float = 0.0    # latest health score 0-100
+    watch_msgs: int = 0          # how many WATCH messages this trade has had (capped by config.TRADE_WATCH_MAX_MESSAGES)
+    watch_since: float = 0.0     # when the current unbroken WATCH spell began (epoch seconds; 0 = not in a WATCH spell)
     watch_msg_at: float = 0.0    # when the last WATCH message was sent (epoch seconds)
     watch_note: str = ""         # why the trade watch advised an exit (shown in the exit message and the journal)
     last_price: float = 0.0     # latest premium seen (carried between sessions; used to settle a position whose contract has expired)

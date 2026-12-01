@@ -553,7 +553,11 @@ INTRADAY_DEFAULT_DELTA = 0.5
 TRADE_WATCH_ENABLED = True
 TRADE_WATCH_AUTO_EXIT = True
 TRADE_WATCH_INTERVAL_SECONDS = 60
-TRADE_WATCH_REPEAT_MINUTES = 15            # a WATCH message is repeated at most this often per trade (unless the state changes)
+TRADE_WATCH_MAX_MESSAGES = 2               # at most this many WATCH messages per trade (the exit advice is separate and always sent)
+TRADE_WATCH_FIRST_AFTER_MINUTES = 8        # no WATCH message in the first minutes of a trade: it needs time to work
+TRADE_WATCH_PERSIST_MINUTES = 4            # the weak spell must last this long, unbroken, before the first message (ignores a brief wobble)
+TRADE_WATCH_REPEAT_MINUTES = 30            # the 2nd message only if the trade is STILL on watch this long after the 1st
+TRADE_WATCH_RECOVERY_MESSAGE = False       # no 'back on track' message (it would only add noise)
 
 # A momentum trade that has not reached Target 1 this many minutes after entry is closed at the market (the idea was a move within the hour).
 INTRADAY_TIME_STOP_MINUTES = 75

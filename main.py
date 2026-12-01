@@ -691,17 +691,26 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                     elif config.TELEGRAM_ENABLED:
                         send_telegram_message(format_exit_advisory(pos, a, leg.ltp, False))
                 elif a.state == "WATCH":
-                    due = (time.time() - pos.watch_msg_at) >= config.TRADE_WATCH_REPEAT_MINUTES * 60
-                    if prev != "WATCH" or due:
-                        pos.watch_msg_at = time.time()
+                    t = time.time()
+                    if prev != "WATCH" or not pos.watch_since:
+                        pos.watch_since = t                                  # a new unbroken weak spell begins
+                    age_min = (now - dt.datetime.fromisoformat(pos.opened_at)).total_seconds() / 60.0
+                    spell_min = (t - pos.watch_since) / 60.0
+                    if pos.watch_msgs == 0:
+                        due = age_min >= config.TRADE_WATCH_FIRST_AFTER_MINUTES and spell_min >= config.TRADE_WATCH_PERSIST_MINUTES
+                    else:
+                        due = (t - pos.watch_msg_at) >= config.TRADE_WATCH_REPEAT_MINUTES * 60 and spell_min >= config.TRADE_WATCH_PERSIST_MINUTES
+                    if due and pos.watch_msgs < config.TRADE_WATCH_MAX_MESSAGES:
+                        pos.watch_msg_at = t
+                        pos.watch_msgs += 1
                         print(f"[monitor] {now:%H:%M} - trade watch: WATCH {pos.symbol} {pos.strike:g} {pos.option_type}: {'; '.join(a.reasons)}")
                         if config.TELEGRAM_ENABLED:
                             send_telegram_message(format_watch_message(pos, a, leg.ltp))
                     pos.watch_state = "WATCH"
                 elif a.state == "FAVORING":
-                    if prev == "WATCH" and config.TELEGRAM_ENABLED:
+                    if prev == "WATCH" and pos.watch_msgs and config.TRADE_WATCH_RECOVERY_MESSAGE and config.TELEGRAM_ENABLED:
                         send_telegram_message(format_recovery_message(pos, a, leg.ltp))
-                    pos.watch_state = "FAVORING"
+                    pos.watch_state, pos.watch_since = "FAVORING", 0.0
             except Exception as exc:
                 print(f"[monitor] trade watch for {pos.symbol} skipped: {exc}")
 

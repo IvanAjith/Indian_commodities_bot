@@ -175,9 +175,9 @@ engine uses, in the direction of the trade (a put is judged on a falling market)
 | State | Meaning | What you get |
 |---|---|---|
 | **✅ Favoring** | momentum is aligned with the trade and the premium is progressing | **nothing** - no noise while a trade works |
-| **⚠️ Watch** | the move is not as expected: weak momentum, 5-minute EMAs turned, price back on the wrong side of VWAP, or a large part of the 75-minute window gone with little progress | a message saying what is wrong, **what the bot is waiting for** (price back above/below VWAP, or Target 1 by the time stop at HH:MM) and the **level at which it will tell you to exit** (with the approximate premium). Repeated at most every 15 minutes |
+| **⚠️ Watch** | the move is not as expected: weak momentum, 5-minute EMAs turned, price back on the wrong side of VWAP, or a large part of the 75-minute window gone with little progress | a message saying what is wrong, **what the bot is waiting for** (price back above/below VWAP, or Target 1 by the time stop at HH:MM) and the **level at which it will tell you to exit** (with the approximate premium). **At most 2 per trade**: the first only after the trade is 8 minutes old and the weakness has lasted 4 minutes in a row, the second only if it is still on watch 30 minutes later |
 | **🚪 Exit** | the idea has failed | "EXIT ADVISORY - exit to protect capital" with the reason, and the **paper trade is closed at that price** (`MOMEXIT`), so the journal measures the advice |
-| **✅ Back on track** | a watched trade recovered | one short message |
+| **✅ Back on track** | a watched trade recovered | nothing (switchable: `TRADE_WATCH_RECOVERY_MESSAGE`) |
 
 Health (0-100) = 35% trend alignment (5/15/60-minute EMAs, VWAP side and slope) + 30% recent momentum (last 15 minutes and RSI slope, in the trade's
 direction) + 35% progress towards Target 1. Exit rules (any one): the market closed on the wrong side of VWAP twice with the 5-minute EMAs flipped and the
