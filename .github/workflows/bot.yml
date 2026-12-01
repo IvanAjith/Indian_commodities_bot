@@ -152,7 +152,7 @@ jobs:
           fi
           if [ -d journal ]; then
             python save_journal.py journal /tmp/jdata/journal
-            python rule_lab.py --journal-dir /tmp/jdata/journal --telegram || echo "rule lab failed (not fatal)"
+            python rule_lab.py --journal-dir /tmp/jdata/journal --telegram ${{ steps.guard.outputs.session == 'night' && '--final' || '' }} || echo "rule lab failed (not fatal)"
           fi
           cd /tmp/jdata
           git add -A

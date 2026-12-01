@@ -437,18 +437,31 @@ def main():
     ap.add_argument("--journal-dir", default="journal")
     ap.add_argument("--date", default=None)
     ap.add_argument("--telegram", action="store_true")
+    ap.add_argument("--final", action="store_true", help="the day's last session: title the learning message as the day's")
     args = ap.parse_args()
     rows = wr.load(args.journal_dir)
     if not rows:
         print("[rule_lab] the journal is empty - nothing to learn from yet.")
         return 0
     day = args.date or max(r.get("date", "") for r in rows)
+    all_rows = rows
+    import learning
+    try:
+        learning.save_recommendations(all_rows, day, args.journal_dir)
+    except Exception as exc:
+        print(f"[rule_lab] could not save the tuning ideas ({exc})")
+
+    def send_learning():
+        if args.telegram:
+            from telegram_notifier import send_telegram_message
+            send_telegram_message(learning.daily_report(all_rows, day, final=args.final))
     irows = [r for r in rows if r.get("strategy") == "intraday"]
     rows = [r for r in rows if r.get("strategy") != "intraday"]      # the daily-rule replays assume a daily-trend score
     if not rows:      # only intraday trades so far: nothing for the daily-rule lab to replay
         if args.telegram and irows and getattr(config, "NIGHTLY_LEARNING_TELEGRAM", True):
             from telegram_notifier import send_telegram_message
             send_telegram_message("\U0001F9EA Nightly learning: no daily-trend trades today.\n" + intraday_line(irows, day))
+        send_learning()
         print("[rule_lab] no daily-trend trades - skipping the daily-rule replay.")
         return 0
     out = os.path.join(args.journal_dir, "lab")
@@ -463,6 +476,7 @@ def main():
         note = telegram_note(rows, day, args.journal_dir) if rows else "\U0001F9EA Nightly learning: no daily-trend trades today."
         extra = intraday_line(irows, day)
         send_telegram_message(note + ("\n" + extra if extra else ""))
+    send_learning()
     return 0
 
 

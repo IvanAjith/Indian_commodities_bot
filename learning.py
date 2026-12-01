@@ -1,0 +1,260 @@
+"""
+learning.py
+-----------
+DAILY LEARNING: what today's journal rows teach about the quality of the calls. Sent right after each session summary, and kept for the Friday review.
+
+It answers four questions, from the measured facts of today's closed trades (journal/trades.jsonl rows):
+  1. What did we learn today?
+  2. Which SILENT calls (never alerted) reached targets, and why were they silent / why did they work?
+  3. Which ALERTED calls did not reach their targets, and why?
+  4. What would we tune? Each recommendation says how many trades it rests on. NOTHING is changed by itself: the recommendations are also appended to
+     journal/lab/recommendations.jsonl, and the Friday weekly review counts how often each came back before anyone decides.
+
+Pure functions over rows (dicts): no API calls.
+"""
+
+import json
+import os
+import datetime as dt
+
+import config
+import journal
+
+LEVEL_ORDER = ["T1", "T2", "T3"]
+
+
+def _best_level(r):
+    hit = [lv for lv in LEVEL_ORDER if lv in (r.get("levels_hit") or [])]
+    if hit:
+        return hit[-1]
+    return "T1" if r.get("t1_reached") else ""
+
+
+def _name(r):
+    return f"{r['symbol']} {r['strike']:g} {r['option_type']} ({r.get('entry_clock', '?')})"
+
+
+def _threshold(r):
+    return config.INTRADAY_ALERT_SCORE if r.get("strategy") == "intraday" else config.ALERT_SCORE
+
+
+def _last_alert_time():
+    try:
+        return config.day_last_cutoff()
+    except Exception:
+        return None
+
+
+def silent_reason(r) -> str:
+    """Why a trade stayed silent (no Telegram alert)."""
+    sc = r.get("score") or 0.0
+    last = _last_alert_time()
+    if r.get("variant") == "index_regime":
+        return "it is a regime test: tracked silently by design, never alerted"
+    if sc < _threshold(r):
+        return f"its score {sc:.0f} was under the alert score {_threshold(r):.0f}"
+    if last and (r.get("entry_clock") or "") > last:
+        return f"it came after the last new-alert time ({last})"
+    return "a gate blocked it (budget, liquidity, one open call per commodity or the repeat rules)"
+
+
+def _risk_text(code):
+    return journal.RISK_FACTORS.get(code, (code, ""))[0]
+
+
+def _good_text(code):
+    return journal.GOOD_FACTORS.get(code, code)
+
+
+def _why_not_target(r) -> str:
+    out = r.get("outcome")
+    peak = r.get("peak_gain_pct") or 0.0
+    if out == "STOP_BEFORE_T1":
+        why = "the stoploss was hit first" + (f" after peaking at only {peak:+.1f}%" if peak else "")
+    elif out == "COST_STOP":
+        why = f"Target 1 was taken, then the rest fell back to cost (peak {peak:+.1f}%)"
+    elif out == "TRAIL_STOP":
+        why = f"Targets 1 and 2 were taken, then the trailing stop closed the last lot (peak {peak:+.1f}%)"
+    elif r.get("exit_level") == "TSTOP":
+        why = f"no follow-through: closed by the time stop after {r.get('minutes_open') or 0:.0f} min (peak {peak:+.1f}%)"
+    elif r.get("exit_level") == "MOMEXIT":
+        why = "the trade watch saw the momentum die and closed it"
+    elif out == "SQUARE_OFF":
+        why = "neither stop nor targets came in time; closed at the square-off"
+    else:
+        why = r.get("outcome_label") or "ended early"
+    risks = [_risk_text(c) for c in (r.get("risk_codes") or [])]
+    if (r.get("score_parts") or {}).get("counter_trend"):
+        risks.append("it was against the daily trend")
+    if risks:
+        why += "; warning signs at entry: " + ", ".join(dict.fromkeys(risks))
+    return why
+
+
+def _stats(rows):
+    return {"n": len(rows), "t1": sum(1 for r in rows if r.get("t1_reached")), "all": sum(1 for r in rows if r.get("outcome") == "ALL_TARGETS"),
+            "pnl": round(sum(r.get("a_pnl") or 0.0 for r in rows), 2)}
+
+
+def _money(x):
+    return f"{'+' if x >= 0 else '-'}₹{abs(x):,.0f}"
+
+
+def recommendations(rows) -> list:
+    """[(code, text, evidence_n)] - what these rows suggest tuning. Small samples are labelled as such by the caller."""
+    recs = []
+    alerted = [r for r in rows if r.get("alerted")]
+    silent = [r for r in rows if not r.get("alerted") and r.get("variant") != "index_regime"]
+    last = _last_alert_time()
+
+    near = [r for r in silent if _threshold(r) - 10 <= (r.get("score") or 0) < _threshold(r)]
+    w = sum(1 for r in near if r.get("t1_reached"))
+    if w >= 2 and w > len(near) - w:
+        recs.append(("LOWER_ALERT_SCORE", f"Silent calls scoring just under the alert score did well ({w} of {len(near)} reached Target 1): consider lowering "
+                     f"the alert score by about 5 points, and check on the week's data that the extra calls also win.", len(near)))
+
+    late = [r for r in silent if last and (r.get("entry_clock") or "") > last and (r.get("score") or 0) >= _threshold(r)]
+    lw = sum(1 for r in late if r.get("t1_reached"))
+    if lw >= 2 and lw > len(late) - lw:
+        recs.append(("LATER_CUTOFF", f"Calls after the last-alert time ({last}) kept working ({lw} of {len(late)} reached Target 1): consider allowing "
+                     f"new alerts a little later.", len(late)))
+
+    flat = [r for r in alerted if r.get("exit_level") == "TSTOP" and (r.get("peak_gain_pct") or 0) < 4]
+    if flat:
+        recs.append(("SHORTER_TIME_STOP", f"{len(flat)} alerted call(s) never moved and waited out the whole {config.INTRADAY_TIME_STOP_MINUTES}-minute time "
+                     f"stop: consider a shorter time stop (about 60 min) or a stricter entry on trades with weak follow-through.", len(flat)))
+
+    nonwin = [r for r in alerted if not r.get("t1_reached")]
+    win = [r for r in alerted if r.get("t1_reached")]
+    codes = {}
+    for r in nonwin:
+        for c in set(r.get("risk_codes") or []):
+            codes[c] = codes.get(c, 0) + 1
+    for c, k in sorted(codes.items(), key=lambda kv: -kv[1]):
+        if c in journal.RISK_FACTORS and not any(c in (r.get("risk_codes") or []) for r in win):
+            recs.append((f"RISK_{c.upper()}", f"'{_risk_text(c)}' was present in {k} alerted call(s) that missed Target 1 and in none of the winners: "
+                         f"{journal.RISK_FACTORS[c][1]}", k))
+            break
+
+    reg = [r for r in rows if r.get("variant") == "index_regime"]
+    sr = _stats(reg)
+    first_alert = min((r.get("entry_clock") or "99:99" for r in alerted), default=None)
+    if sr["t1"] >= 2 and (not alerted or sr["t1"] / sr["n"] > _stats(alerted)["t1"] / max(len(alerted), 1)):
+        early = [r for r in reg if r.get("t1_reached") and first_alert and (r.get("entry_clock") or "") < first_alert]
+        recs.append(("REGIME_TO_ALERT", f"The silent regime-test calls reached Target 1 in {sr['t1']} of {sr['n']} ({_money(sr['pnl'])})"
+                     + (f", and {len(early)} of them entered before the first alert ({first_alert})" if early else "")
+                     + ": consider turning the regime signal into a real alert for the two intraday names, behind the same quality checks "
+                       "(they see a trend day earlier than the intraday triggers do).", sr["n"]))
+    sa, ss = _stats(alerted), _stats(silent)
+    if sa["n"] >= 3 and ss["n"] >= 3 and ss["t1"] / ss["n"] > sa["t1"] / sa["n"] + 0.25:
+        recs.append(("FILTERS_TOO_STRICT", f"Silent calls reached Target 1 more often ({ss['t1']} of {ss['n']}) than alerted ones ({sa['t1']} of {sa['n']}): "
+                     f"the alert filters may be rejecting good calls - look at which gate blocked them.", ss["n"]))
+    if sa["n"] >= 3 and sa["t1"] / sa["n"] <= 0.34:
+        recs.append(("FILTERS_TOO_LOOSE", f"Only {sa['t1']} of {sa['n']} alerted calls reached Target 1: raise the alert score or add a veto.", sa["n"]))
+    return recs
+
+
+def daily_report(rows, day: str, final: bool = True) -> str:
+    """The Telegram text (HTML). rows: all journal rows (any date)."""
+    today = [r for r in rows if r.get("date") == day]
+    title = (f"\U0001F9E0 <b>What today taught us - {day}</b>" if final
+             else f"\U0001F9E0 <b>Learning so far today - {day}</b> <i>(evening session)</i>")
+    if not today:
+        return title + "\nNo closed trades yet, so nothing to learn from."
+    alerted = [r for r in today if r.get("alerted")]
+    silent = [r for r in today if not r.get("alerted")]
+    sa, ss = _stats(alerted), _stats(silent)
+    lines = [title,
+             f"Alerted calls: {sa['n']} - {sa['t1']} reached Target 1, {sa['all']} hit all targets, {_money(sa['pnl'])}.",
+             f"Silent calls: {ss['n']} - {ss['t1']} reached Target 1, {ss['all']} hit all targets, {_money(ss['pnl'])} (learning only)."]
+
+    sw = [r for r in silent if r.get("t1_reached")]
+    lines.append(f"\n\U0001F507 <b>Silent calls that reached targets: {len(sw)} of {len(silent)}</b>")
+    if not sw:
+        lines.append("  none")
+    for r in sw:
+        goods = [_good_text(c) for c in (r.get("good_codes") or [])]
+        lines.append(f"  • {_name(r)} reached {_best_level(r)} ({_money(r.get('a_pnl') or 0)}). Silent because {silent_reason(r)}."
+                     + (f" It worked with: {'; '.join(goods)}." if goods else ""))
+    sl = [r for r in silent if not r.get("t1_reached")]
+    if sl:
+        lines.append(f"  ({len(sl)} silent call(s) did not reach Target 1.)")
+
+    miss = [r for r in alerted if r.get("outcome") != "ALL_TARGETS"]
+    lines.append(f"\n\U0001F4E2 <b>Alerted calls that did not reach all targets: {len(miss)} of {len(alerted)}</b>")
+    if not miss:
+        lines.append("  none - every alerted call hit all its targets")
+    for r in miss:
+        lines.append(f"  • {_name(r)} ended {_best_level(r) or 'without a target'} ({_money(r.get('a_pnl') or 0)}): {_why_not_target(r)}.")
+
+    lines.append("\n\U0001F4A1 <b>What we learn</b>")
+    learned = []
+    if sw and not [r for r in alerted if r.get("t1_reached")]:
+        learned.append("only silent calls worked today - the alerts missed the day's real movers")
+    if sw:
+        c = {}
+        for r in sw:
+            for g in r.get("good_codes") or []:
+                c[g] = c.get(g, 0) + 1
+        top = [f"{_good_text(g)} ({k})" for g, k in sorted(c.items(), key=lambda kv: -kv[1])[:2]]
+        if top:
+            learned.append("silent winners had in common: " + ", ".join(top))
+    regs = [r for r in silent if r.get("variant") == "index_regime"]
+    if regs:
+        learned.append(f"regime tests (a bullish/bearish day read, never alerted): {sum(1 for r in regs if r.get('t1_reached'))} of {len(regs)} reached Target 1, "
+                       f"{_money(sum(r.get('a_pnl') or 0 for r in regs))} - compare with the alerted calls above")
+    ctr = [r for r in alerted if (r.get("score_parts") or {}).get("counter_trend")]
+    if ctr:
+        learned.append(f"counter-trend alerts: {len(ctr)} taken, {sum(1 for r in ctr if r.get('t1_reached'))} reached Target 1")
+    gave_back = [r for r in miss if (r.get("peak_gain_pct") or 0) >= 8 and not r.get("t1_reached")]
+    if gave_back:
+        learned.append(f"{len(gave_back)} missed call(s) were up 8%+ before reversing - the target or stop geometry may be worth a look")
+    if not learned:
+        learned.append("nothing stands out from today's trades alone; the pattern needs more days")
+    lines += [f"  • {t}" for t in learned]
+
+    recs = recommendations(today)
+    lines.append("\n\U0001F527 <b>Recommended tuning</b> <i>(not applied - for Friday's review)</i>")
+    if recs:
+        for _code, text, n in recs:
+            lines.append(f"  • {text} <i>(rests on {n} trade{'s' if n != 1 else ''} today)</i>")
+    else:
+        lines.append("  • none today: keep the rules and keep collecting evidence")
+    lines.append("<i>One day is a small sample. The Friday review counts how often each idea returned before a decision.</i>")
+    return "\n".join(lines)
+
+
+def save_recommendations(rows, day: str, journal_dir: str) -> int:
+    """Write today's recommendation codes (replacing an earlier write of the same day) for the Friday review."""
+    recs = recommendations([r for r in rows if r.get("date") == day])
+    path = os.path.join(journal_dir, "lab", "recommendations.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    old = []
+    if os.path.exists(path):
+        with open(path) as fh:
+            old = [json.loads(x) for x in fh if x.strip()]
+    keep = [x for x in old if x.get("date") != day] + [{"date": day, "code": c, "text": t, "n": n} for c, t, n in recs]
+    with open(path, "w") as fh:
+        fh.write("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in keep))
+    return len(recs)
+
+
+def weekly_section(journal_dir: str, since: dt.date) -> list:
+    """Lines for the weekly review: each tuning idea and on how many days it came back."""
+    path = os.path.join(journal_dir, "lab", "recommendations.jsonl")
+    if not os.path.exists(path):
+        return []
+    items = []
+    with open(path) as fh:
+        for x in fh:
+            if x.strip():
+                d = json.loads(x)
+                if d["date"] >= since.isoformat():
+                    items.append(d)
+    if not items:
+        return ["No tuning ideas were raised this week."]
+    by = {}
+    for d in items:
+        by.setdefault(d["code"], []).append(d)
+    return [f"- {code} - came back on {len(ds)} day(s) ({', '.join(sorted({d['date'][5:] for d in ds}))}): {ds[-1]['text']}"
+            for code, ds in sorted(by.items(), key=lambda kv: -len(kv[1]))]

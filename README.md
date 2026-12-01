@@ -275,3 +275,15 @@ python3 main.py --mode monitor --paper --broker angelone --session evening     #
 ## Correcting a trade the paper account got wrong
 
 If the chart proves a trade did something the bot did not record (for example all three targets were reached, but a wick between two price checks was missed), the real result is entered in `config.PAPER_CORRECTIONS`. On start-up the paper account then shows that trade as closed with the targets that were really reached, adjusts the paper capital once, and `/comtrades`, `/comsummary` and `/compnl` carry it for the rest of the day. Closed trades of the day are now also handed over in `state/positions.json` (`closed_today`), so a restart no longer makes them vanish from those commands. The journal row is corrected the same way (marked `corrected`).
+
+
+## Daily learning and the Friday review
+
+After every session summary the bot sends a second message, **"What today taught us"** (after the evening session: "Learning so far today"), made by `learning.py` from the day's journal rows:
+
+1. alerted and silent calls: how many reached Target 1 / all targets and the result;
+2. **silent calls that reached targets**, why each was silent (score under the alert score, after the last-alert time, a regime test, or a gate) and what it had going for it;
+3. **alerted calls that did not reach all targets**, why (stop first, time stop with no follow-through, trailing stop...) and the warning signs measured at entry;
+4. **what we learn** and **recommended tuning**, each tied to the number of trades it rests on. Nothing is applied automatically.
+
+The tuning ideas are also written to `journal/lab/recommendations.jsonl`. The **weekly review now runs on Friday at 23:50 IST** (after the night session's journal is saved) and lists each idea with the days it came back, so the Friday decision rests on repeated evidence rather than one day.

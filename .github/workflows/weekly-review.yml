@@ -1,10 +1,10 @@
 name: Weekly trade review
 
-# Saturdays 11:00 IST (05:30 UTC) - MCX is closed then, and Friday evening is a trading session: reads the whole trade journal, writes the weekly report and sends a short
+# Fridays 23:50 IST (18:20 UTC), after the night session has ended (23:25) and its journal is saved: reads the whole trade journal, writes the weekly report and sends a short
 # digest to Telegram. It only RECOMMENDS rule changes - nothing changes by itself.
 on:
   schedule:
-    - cron: "30 5 * * 6"
+    - cron: "20 18 * * 5"
   workflow_dispatch:
     inputs:
       days:

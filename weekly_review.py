@@ -344,7 +344,11 @@ def main():
         print("[weekly_review] the journal is empty - nothing to review yet.")
         return
 
+    import learning
+    ideas = learning.weekly_section(args.journal_dir, start)
     report = render(week_rows, all_rows, period)
+    if ideas:
+        report += "\n## Tuning ideas raised by the daily learning this period (decide on Friday)\n\n" + "\n".join(ideas) + "\n"
     out_dir = os.path.join(args.journal_dir, "weekly")
     os.makedirs(out_dir, exist_ok=True)
     iso = today.isocalendar()
@@ -358,7 +362,10 @@ def main():
 
     if not args.no_telegram:
         from telegram_notifier import send_telegram_message
-        send_telegram_message(digest(week_rows, all_rows, period))
+        text = digest(week_rows, all_rows, period)
+        if ideas:
+            text += "\n\n\U0001F527 <b>Tuning ideas this week (how often each came back)</b>\n" + "\n".join(ideas[:6]) + "\n<i>Nothing changes until you decide.</i>"
+        send_telegram_message(text)
 
 
 if __name__ == "__main__":
