@@ -91,6 +91,30 @@ def _why_not_target(r) -> str:
     return why
 
 
+def _why_worked(r) -> str:
+    sp = r.get("score_parts") or {}
+    bits = []
+    if r.get("score") is not None:
+        bits.append(f"score {r['score']:.0f}")
+    if sp.get("triggers"):
+        bits.append("trigger: " + ", ".join(journal_label(t) for t in sp["triggers"]))
+    goods = [_good_text(c) for c in (r.get("good_codes") or []) if c != "high_score"]
+    if goods:
+        bits.append("; ".join(goods))
+    risks = [_risk_text(c) for c in (r.get("risk_codes") or [])]
+    if risks:
+        bits.append("it worked despite: " + ", ".join(risks))
+    return "; ".join(bits)
+
+
+def journal_label(t):
+    try:
+        import intraday
+        return intraday.LABELS.get(t, t)
+    except Exception:
+        return t
+
+
 def _stats(rows):
     return {"n": len(rows), "t1": sum(1 for r in rows if r.get("t1_reached")), "all": sum(1 for r in rows if r.get("outcome") == "ALL_TARGETS"),
             "pnl": round(sum(r.get("a_pnl") or 0.0 for r in rows), 2)}
@@ -157,8 +181,7 @@ def recommendations(rows) -> list:
 def daily_report(rows, day: str, final: bool = True) -> str:
     """The Telegram text (HTML). rows: all journal rows (any date)."""
     today = [r for r in rows if r.get("date") == day]
-    title = (f"\U0001F9E0 <b>What today taught us - {day}</b>" if final
-             else f"\U0001F9E0 <b>Learning so far today - {day}</b> <i>(evening session)</i>")
+    title = f"\U0001F9E0 <b>What today taught us - {day}</b>"
     if not today:
         return title + "\nNo closed trades yet, so nothing to learn from."
     alerted = [r for r in today if r.get("alerted")]
@@ -181,11 +204,14 @@ def daily_report(rows, day: str, final: bool = True) -> str:
         lines.append(f"  ({len(sl)} silent call(s) did not reach Target 1.)")
 
     miss = [r for r in alerted if r.get("outcome") != "ALL_TARGETS"]
-    lines.append(f"\n\U0001F4E2 <b>Alerted calls that did not reach all targets: {len(miss)} of {len(alerted)}</b>")
-    if not miss:
-        lines.append("  none - every alerted call hit all its targets")
-    for r in miss:
-        lines.append(f"  • {_name(r)} ended {_best_level(r) or 'without a target'} ({_money(r.get('a_pnl') or 0)}): {_why_not_target(r)}.")
+    lines.append(f"\n\U0001F4E2 <b>Why the alerted calls did what they did</b> ({len(alerted) - len(miss)} of {len(alerted)} hit all targets)")
+    if not alerted:
+        lines.append("  no alerted calls")
+    for r in alerted:
+        res = _best_level(r) or "no target"
+        ok = r.get("outcome") == "ALL_TARGETS"
+        lines.append(f"  • {_name(r)}: {_money(r.get('a_pnl') or 0)}, {res if not ok else 'all targets'}. "
+                     + (_why_worked(r) + "." if ok else _why_not_target(r) + "."))
 
     lines.append("\n\U0001F4A1 <b>What we learn</b>")
     learned = []
@@ -258,3 +284,15 @@ def weekly_section(journal_dir: str, since: dt.date) -> list:
         by.setdefault(d["code"], []).append(d)
     return [f"- {code} - came back on {len(ds)} day(s) ({', '.join(sorted({d['date'][5:] for d in ds}))}): {ds[-1]['text']}"
             for code, ds in sorted(by.items(), key=lambda kv: -len(kv[1]))]
+
+
+def combined_report(rows, day: str, summary_text: str = "", nightly_note: str = "") -> str:
+    """The ONE message sent when the night session ends: the session summary (the bot's own text: signals, trade ledger, day total, plan comparison,
+    health), then what today taught us, then - only when it has something to say - the rule-lab note."""
+    parts = [f"\U0001F4CA <b>Day report - {day}</b>"]
+    if summary_text.strip():
+        parts.append(summary_text.strip())
+    parts.append(daily_report(rows, day, final=True))
+    if nightly_note.strip():
+        parts.append(nightly_note.strip())
+    return "\n\n".join(parts)

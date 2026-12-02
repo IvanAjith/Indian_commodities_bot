@@ -150,9 +150,10 @@ jobs:
           if [ -d state ]; then
             mkdir -p /tmp/jdata/state && cp -r state/. /tmp/jdata/state/    # positions.json (hand-over) and oi_close.json (day-over-day OI baseline)
           fi
-          if [ -d journal ]; then
-            python save_journal.py journal /tmp/jdata/journal
-            python rule_lab.py --journal-dir /tmp/jdata/journal --telegram ${{ steps.guard.outputs.session == 'night' && '--final' || '' }} || echo "rule lab failed (not fatal)"
+          [ -d journal ] && python save_journal.py journal /tmp/jdata/journal
+          if [ -d /tmp/jdata/journal ]; then      # also when this session closed no trade itself: the day's report covers both sessions
+            python rule_lab.py --journal-dir /tmp/jdata/journal --telegram ${{ steps.guard.outputs.session == 'night' && '--final' || '' }} --summary-file "$GITHUB_WORKSPACE/day_summary.html" \
+              || { echo "rule lab / day report failed (not fatal)"; [ "${{ steps.guard.outputs.session }}" = night ] && [ -f "$GITHUB_WORKSPACE/day_summary.html" ] && MSG="$(cat "$GITHUB_WORKSPACE/day_summary.html")" python send_message.py || true; }
           fi
           cd /tmp/jdata
           git add -A

@@ -437,7 +437,8 @@ def main():
     ap.add_argument("--journal-dir", default="journal")
     ap.add_argument("--date", default=None)
     ap.add_argument("--telegram", action="store_true")
-    ap.add_argument("--final", action="store_true", help="the day's last session: title the learning message as the day's")
+    ap.add_argument("--final", action="store_true", help="the day's last session: send the ONE day report (summary + learning). Without it nothing is sent to Telegram")
+    ap.add_argument("--summary-file", default=None, help="the bot's session summary text to put at the top of the day report (default config.DAY_SUMMARY_FILE)")
     args = ap.parse_args()
     rows = wr.load(args.journal_dir)
     if not rows:
@@ -451,16 +452,20 @@ def main():
     except Exception as exc:
         print(f"[rule_lab] could not save the tuning ideas ({exc})")
 
+    notes = {"nightly": ""}
+
     def send_learning():
-        if args.telegram:
-            from telegram_notifier import send_telegram_message
-            send_telegram_message(learning.daily_report(all_rows, day, final=args.final))
+        """ONE message per day, only when the final (night) session ends."""
+        if not (args.telegram and args.final):
+            return
+        from telegram_notifier import send_telegram_message
+        path = args.summary_file or config.DAY_SUMMARY_FILE
+        summary = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
+        if not send_telegram_message(learning.combined_report(all_rows, day, summary, notes["nightly"])):
+            raise SystemExit("the day report could not be sent")
     irows = [r for r in rows if r.get("strategy") == "intraday"]
     rows = [r for r in rows if r.get("strategy") != "intraday"]      # the daily-rule replays assume a daily-trend score
     if not rows:      # only intraday trades so far: nothing for the daily-rule lab to replay
-        if args.telegram and irows and getattr(config, "NIGHTLY_LEARNING_TELEGRAM", True):
-            from telegram_notifier import send_telegram_message
-            send_telegram_message("\U0001F9EA Nightly learning: no daily-trend trades today.\n" + intraday_line(irows, day))
         send_learning()
         print("[rule_lab] no daily-trend trades - skipping the daily-rule replay.")
         return 0
@@ -471,11 +476,8 @@ def main():
     with open(os.path.join(out, "candidates.md"), "w") as fh:
         fh.write("\n".join(["# Rule lab - candidates (cumulative)", ""] + candidates_markdown(rows)))
     print(f"[rule_lab] wrote {out}/{day}.md and candidates.md ({len(rows)} trades)")
-    if args.telegram and getattr(config, "NIGHTLY_LEARNING_TELEGRAM", True):
-        from telegram_notifier import send_telegram_message
-        note = telegram_note(rows, day, args.journal_dir) if rows else "\U0001F9EA Nightly learning: no daily-trend trades today."
-        extra = intraday_line(irows, day)
-        send_telegram_message(note + ("\n" + extra if extra else ""))
+    if getattr(config, "NIGHTLY_LEARNING_TELEGRAM", True) and any(r.get("alerted") and r.get("date") == day for r in rows):
+        notes["nightly"] = telegram_note(rows, day, args.journal_dir)       # the daily-rule replay: only shown when a daily-trend call was alerted today
     send_learning()
     return 0
 

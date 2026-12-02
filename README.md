@@ -279,12 +279,17 @@ If the chart proves a trade did something the bot did not record (for example al
 
 ## Daily learning and the Friday review
 
-After every session summary the bot sends a second message, **"What today taught us"** (after the evening session: "Learning so far today"), made by `learning.py` from the day's journal rows:
+There is **one report a day**, sent when the night session ends (about 23:25 IST, a minute or two later because it is assembled after the bot has saved its journal). The evening session sends no summary and no learning message, only the hand-over of open trades. The report holds, in order:
 
-1. alerted and silent calls: how many reached Target 1 / all targets and the result;
-2. **silent calls that reached targets**, why each was silent (score under the alert score, after the last-alert time, a regime test, or a gate) and what it had going for it;
-3. **alerted calls that did not reach all targets**, why (stop first, time stop with no follow-through, trailing stop...) and the warning signs measured at entry;
-4. **what we learn** and **recommended tuning**, each tied to the number of trades it rests on. Nothing is applied automatically.
+1. the bot's summary: signals, the trade ledger (which targets each call hit), day total, plan comparison, silent tracking and bot health;
+2. **What today taught us**, made by `learning.py` from the day's journal rows:
+   - alerted and silent calls: how many reached Target 1 / all targets and the result;
+   - **silent calls that reached targets**: why each was silent (score under the alert score, after the last-alert time, a regime test, or a gate) and what it had going for it;
+   - **why each alerted call did what it did**: what lined up for the winners, and for the others why (stop first, time stop with no follow-through, trailing stop...) with the warning signs measured at entry;
+   - **what we learn** and **recommended tuning**, each tied to the number of trades it rests on. Nothing is applied automatically;
+3. the rule-lab note, only when a daily-trend call was alerted that day (otherwise it has nothing to say).
+
+If the night session fails, the summary is not sent (the failure alert still is); `/summary` answers on demand. `/summary` and `/status` are unchanged.
 
 The tuning ideas are also written to `journal/lab/recommendations.jsonl`. The **weekly review now runs on Friday at 23:50 IST** (after the night session's journal is saved) and lists each idea with the days it came back, so the Friday decision rests on repeated evidence rather than one day.
 

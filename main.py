@@ -1075,14 +1075,20 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             _save_state()
             if handed_over:
                 print(f"[monitor] session end - {len(handed_over)} open position(s) handed to the next session.")
-        if config.TELEGRAM_ENABLED:
-            send_telegram_message(
-                ("\U0001F51A <b>Commodity day ended - everything is squared off.</b>\n" if config.FINAL_SESSION
-                 else "\U0001F51A <b>Evening session ended.</b>\n") + _summary_text() +
-                f"\n\n\U0001F916 Bot health: {state['scans']} scans completed, "
-                f"{state['symbols_scanned']} symbols per scan." + _timing_line())
-            if handed_over:
-                send_telegram_message(format_handover_message(handed_over, _price))
+        if config.FINAL_SESSION:
+            # ONE report for the whole day, sent when the night session ends: the workflow's next step (rule_lab.py --final) adds "what today taught us"
+            # to this text and sends both as a single message. The bot only writes its part here.
+            text = ("\U0001F51A <b>Commodity day ended - everything is squared off.</b>\n" + _summary_text() +
+                    f"\n\n\U0001F916 Bot health: {state['scans']} scans completed, {state['symbols_scanned']} symbols per scan." + _timing_line())
+            try:
+                with open(config.DAY_SUMMARY_FILE, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            except Exception as exc:
+                print(f"[monitor] could not write {config.DAY_SUMMARY_FILE} ({exc}); sending the summary now instead")
+                if config.TELEGRAM_ENABLED:
+                    send_telegram_message(text)
+        if config.TELEGRAM_ENABLED and handed_over:
+            send_telegram_message(format_handover_message(handed_over, _price))
 
     try:
         while True:

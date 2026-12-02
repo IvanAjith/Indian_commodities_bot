@@ -576,3 +576,5 @@ PAPER_CORRECTIONS = [
      "fills": [("T1", "20:22:00"), ("T2", "20:27:00"), ("T3", "20:38:00")], "was_pnl": 539.0,
      "note": "all 3 targets were reached (the option printed above Target 3 at 368.81 between two price checks); corrected from the chart on 1 Dec"},
 ]
+
+DAY_SUMMARY_FILE = "day_summary.html"      # written by the night session at its end; rule_lab.py --final sends it together with the day's learning as ONE message
