@@ -1,0 +1,27 @@
+name: Send a message
+
+# One-click: posts the text you type into the commodity bot's Telegram chat (tagged 🛢 MCX). Sends nothing else, does not log in to Angel One, and does not
+# touch the NSE repo. Stays out of the NSE bot's hours (weekdays 09:00-15:20 IST).
+on:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "The message to post"
+        required: true
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: Asia/Kolkata
+      MCX_TELEGRAM_TOKEN: ${{ secrets.MCX_TELEGRAM_TOKEN }}
+      MCX_TELEGRAM_CHAT_ID: ${{ secrets.MCX_TELEGRAM_CHAT_ID }}
+      MSG: ${{ github.event.inputs.text }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - run: python send_message.py
