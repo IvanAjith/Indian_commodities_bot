@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#14B8A6"/><stop offset="1" stop-color="#0F766E"/></linearGradient></defs>
+<rect width="1024" height="1024" fill="#F4F7F7"/><circle cx="512" cy="512" r="470" fill="#FFFFFF" stroke="#CFE8E5" stroke-width="10"/>
+<polygon points="512,150 820,328 820,696 512,874 204,696 204,328" fill="url(#b)" stroke="#0B5E57" stroke-width="12" stroke-linejoin="round"/>
+<text x="512" y="450" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="64" letter-spacing="20" fill="#CCFBF1">COMMODITY</text>
+<text x="512" y="610" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="200" letter-spacing="4" fill="#FFFFFF">MCX</text>
+<polyline points="390,745 454,716 500,734 560,700 640,672" fill="none" stroke="#CCFBF1" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/></svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7C3AED"/><stop offset="1" stop-color="#3B0764"/></linearGradient>
+<linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFF4C9"/><stop offset="1" stop-color="#F2B632"/></linearGradient></defs>
+<rect width="1024" height="1024" fill="url(#b)"/>
+<path fill="#FFFFFF" d="M512 120 C512 120 362 300 362 410 C362 493 429 560 512 560 C595 560 662 493 662 410 C662 300 512 120 512 120 Z"/>
+<polygon points="300,790 366,610 658,610 724,790" fill="url(#g)" stroke="#B87F10" stroke-width="8" stroke-linejoin="round"/>
+<polygon points="366,610 400,566 624,566 658,610" fill="#FFF8DF" stroke="#B87F10" stroke-width="8" stroke-linejoin="round"/>
+<text x="512" y="720" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="72" fill="#9A6A0A" letter-spacing="6">AU</text>
+<text x="512" y="930" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="110" letter-spacing="14" fill="#FFFFFF">MCX</text></svg>
