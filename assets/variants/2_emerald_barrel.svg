@@ -4,4 +4,4 @@
 <rect x="318" y="170" width="388" height="540" rx="70" fill="url(#r)"/><rect x="318" y="250" width="388" height="34" fill="#059669"/><rect x="318" y="596" width="388" height="34" fill="#059669"/>
 <ellipse cx="512" cy="176" rx="194" ry="30" fill="#ECFDF5"/>
 <polyline points="380,540 450,470 500,500 570,410 630,350" fill="none" stroke="#047857" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><g transform="translate(662 330) rotate(-48)"><polygon points="40,0 -22,-36 -22,36" fill="#047857" stroke="#047857" stroke-width="8" stroke-linejoin="round"/></g>
-<text x="512" y="860" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="130" letter-spacing="16" fill="#FFFFFF">MCX</text></svg>
+<text x="512" y="860" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="130" letter-spacing="16" fill="#FFFFFF">MCX</text><text x="512" y="940" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-style="italic" font-weight="400" font-size="34" letter-spacing="4" fill="#FFFFFF" fill-opacity="0.7">by Ajith</text></svg>

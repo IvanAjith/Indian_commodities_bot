@@ -5,4 +5,4 @@
 <polygon points="300,790 366,610 658,610 724,790" fill="url(#g)" stroke="#B87F10" stroke-width="8" stroke-linejoin="round"/>
 <polygon points="366,610 400,566 624,566 658,610" fill="#FFF8DF" stroke="#B87F10" stroke-width="8" stroke-linejoin="round"/>
 <text x="512" y="720" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="72" fill="#9A6A0A" letter-spacing="6">AU</text>
-<text x="512" y="930" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="110" letter-spacing="14" fill="#FFFFFF">MCX</text></svg>
+<text x="512" y="915" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="110" letter-spacing="14" fill="#FFFFFF">MCX</text><text x="512" y="972" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-style="italic" font-weight="400" font-size="34" letter-spacing="4" fill="#FFFFFF" fill-opacity="0.7">by Ajith</text></svg>

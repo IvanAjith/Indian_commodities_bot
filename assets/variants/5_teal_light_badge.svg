@@ -3,4 +3,4 @@
 <polygon points="512,150 820,328 820,696 512,874 204,696 204,328" fill="url(#b)" stroke="#0B5E57" stroke-width="12" stroke-linejoin="round"/>
 <text x="512" y="450" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="64" letter-spacing="20" fill="#CCFBF1">COMMODITY</text>
 <text x="512" y="610" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="800" font-size="200" letter-spacing="4" fill="#FFFFFF">MCX</text>
-<polyline points="390,745 454,716 500,734 560,700 640,672" fill="none" stroke="#CCFBF1" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<polyline points="390,745 454,716 500,734 560,700 640,672" fill="none" stroke="#CCFBF1" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/><text x="512" y="940" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-style="italic" font-weight="400" font-size="34" letter-spacing="4" fill="#0F766E" fill-opacity="0.7">by Ajith</text></svg>
