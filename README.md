@@ -287,3 +287,8 @@ After every session summary the bot sends a second message, **"What today taught
 4. **what we learn** and **recommended tuning**, each tied to the number of trades it rests on. Nothing is applied automatically.
 
 The tuning ideas are also written to `journal/lab/recommendations.jsonl`. The **weekly review now runs on Friday at 23:50 IST** (after the night session's journal is saved) and lists each idea with the days it came back, so the Friday decision rests on repeated evidence rather than one day.
+
+
+## A Telegram bot of its own
+
+With `DEDICATED_TELEGRAM = True` (config.py) the commodity bot has its own Telegram bot and chat (the `MCX_TELEGRAM_*` secrets), so the plain commands work here: `/trades`, `/pnl`, `/status`, `/summary`, `/help`, `/add`, `/close`, `/seen`. The `/com...` forms still answer, and the pinned list shows only the plain ones. Set it to `False` if the chat is ever shared with the NSE bot again, otherwise both bots would answer the same plain command.

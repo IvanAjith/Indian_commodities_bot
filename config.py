@@ -112,6 +112,9 @@ MCX_CLOSE = _mcx_close()
 # commands older than COMMAND_MAX_AGE_SECONDS (so one typed hours ago cannot fire by surprise when a session starts).
 TELEGRAM_TAG = "\U0001F6E2 <b>MCX</b>"
 COMMAND_PREFIX = "com"
+# True = this bot has its OWN Telegram bot/chat (MCX_TELEGRAM_* secrets point to a chat the NSE bot is not in): the plain commands (/trades, /pnl, /status, /summary,
+# /help, /add, /close, /seen) work here, and the help lists only those. The /com... forms keep working too. Set False only if the chat is shared with the NSE bot.
+DEDICATED_TELEGRAM = True
 COMMAND_MAX_AGE_SECONDS = 300
 
 # ---------------------------------------------------------------------------

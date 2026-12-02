@@ -205,7 +205,23 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(r("/com", self.P), "HELP")
         self.assertEqual(r("/comtrades@my_bot", self.P), "TRADES[]")
 
+    def _shared(self):
+        saved = config.DEDICATED_TELEGRAM
+        config.DEDICATED_TELEGRAM = False
+        self.addCleanup(setattr, config, "DEDICATED_TELEGRAM", saved)
+
+    def test_dedicated_chat_answers_plain_commands_and_lists_only_those(self):
+        config.DEDICATED_TELEGRAM = True
+        self.assertEqual(tn.route_command("/trades", self.P), "TRADES[]")
+        self.assertEqual(tn.route_command("/comtrades", self.P), "TRADES[]")      # the old form still works
+        self.assertIsNone(tn.route_command("/start", self.P))
+        text = tn.commands_help_text()
+        self.assertIn("/trades", text)
+        self.assertNotIn("Indian", text)
+        self.assertNotIn("/comtrades", text)
+
     def test_plain_forms_are_the_nse_bots_and_only_get_a_hint(self):
+        self._shared()
         out = tn.route_command("/trades", self.P)
         self.assertIn("Indian-market", out)
         self.assertIn("/comtrades", out)
@@ -218,6 +234,7 @@ class CommandTests(unittest.TestCase):
             self.assertIsNone(tn.route_command(t, self.P), t)
 
     def test_pinned_message_lists_both_markets(self):
+        self._shared()
         text = tn.commands_help_text()
         for cmd in ("/trades", "/pnl", "/status", "/summary", "/help", "/add ", "/close ", "/seen ",
                     "/comtrades", "/compnl", "/comstatus", "/comsummary", "/comhelp", "/comadd ", "/comclose ", "/comseen "):

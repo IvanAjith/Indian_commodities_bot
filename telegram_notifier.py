@@ -434,6 +434,22 @@ def commands_help_text() -> str:
     by the 'send commands' workflow (one text, so they never drift). The Indian-market list is static text describing the OTHER bot."""
     p = getattr(config, "COMMAND_PREFIX", "com")
     ses = config.SESSIONS
+    if getattr(config, "DEDICATED_TELEGRAM", False):
+        return (
+            "\U0001F4CC <b>Commands - commodities (MCX)</b>\n"
+            f"Answered while a session runs, weekdays {ses['evening']['open']}-{ses['evening']['end']} and {ses['night']['open']}-{ses['night']['end']} IST.\n\n"
+            "/trades - open paper trades with live profit/loss (closed ones too, with the targets they hit)\n"
+            "/pnl - profit and loss (booked + open), win rate\n"
+            "/status - is the bot scanning right now, open calls and how the trade watch rates them\n"
+            "/summary - today's signals, exits and P&L\n"
+            "/help - this list\n"
+            "/add SYMBOL STRIKE CE|PE ENTRY [LOTS] - track a trade you took yourself, e.g. /add CRUDEOILM 7750 CE 303.5\n"
+            "/close SYMBOL [price] - record a position as closed\n"
+            "/seen SYMBOL [SYMBOL ...] - mark commodities as already alerted today\n\n"
+            f"<i>Alerts stop at {config.day_last_cutoff()}; everything still open is squared off at {ses['night']['square_off']}. "
+            f"After each session you also get the summary and the daily learning; the weekly review comes on Friday night. "
+            f"Commands older than {getattr(config, 'COMMAND_MAX_AGE_SECONDS', 300) // 60} minutes are ignored.</i>"
+        )
     return (
         "\U0001F4CC <b>All commands</b> - one bot, two markets: the plain word is the <b>Indian market</b>, the same word with "
         f"<b>{p}</b> in front is <b>commodities</b>.\n\n"
@@ -583,6 +599,8 @@ def route_command(raw_text: str, providers: dict, prefix: str = None):
         return provider(rest) if provider else None
     if word.startswith(prefix) and word[len(prefix):] in providers:      # "/comtrades"
         return providers[word[len(prefix):]](rest)
+    if getattr(config, "DEDICATED_TELEGRAM", False) and word in providers and word != "start":
+        return providers[word](rest)                      # a chat of its own: the plain command is ours
     if word in providers and word != "start":
         return (f"ℹ️ /{word} is the Indian-market command - the NSE bot is not running now. "
                 f"For commodities send /{prefix}{word}.")
