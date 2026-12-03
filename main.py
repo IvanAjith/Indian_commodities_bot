@@ -365,7 +365,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         for s in signals:
             lines.append(
                 f"  • {s['time']} {s['symbol']} {s['option_type']} {fmt_strike(s['strike'])} "
-                f"@ ₹{s['entry']:.2f} (score {s['score']:.0f}, ~{s['win_probability']:.0f}% est.)"
+                f"@ ₹{s['entry']:.2f} (score {s['score']:.0f}" + (f", ~{s['win_probability']:.0f}% est." if s.get("win_probability") else "") + ")"
             )
         limit_bits = []
         if state["skipped_budget"]:
