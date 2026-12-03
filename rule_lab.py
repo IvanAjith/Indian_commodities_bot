@@ -448,7 +448,7 @@ def main():
     all_rows = rows
     import learning
     try:
-        learning.save_recommendations(all_rows, day, args.journal_dir)
+        learning.save_recommendations(all_rows, day, args.journal_dir, learning.follow_rows(args.journal_dir, day))
     except Exception as exc:
         print(f"[rule_lab] could not save the tuning ideas ({exc})")
 

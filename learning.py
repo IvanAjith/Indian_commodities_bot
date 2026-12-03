@@ -124,7 +124,7 @@ def _money(x):
     return f"{'+' if x >= 0 else '-'}₹{abs(x):,.0f}"
 
 
-def recommendations(rows) -> list:
+def recommendations(rows, follow=None) -> list:
     """[(code, text, evidence_n)] - what these rows suggest tuning. Small samples are labelled as such by the caller."""
     recs = []
     alerted = [r for r in rows if r.get("alerted")]
@@ -175,6 +175,10 @@ def recommendations(rows) -> list:
                      f"the alert filters may be rejecting good calls - look at which gate blocked them.", ss["n"]))
     if sa["n"] >= 3 and sa["t1"] / sa["n"] <= 0.34:
         recs.append(("FILTERS_TOO_LOOSE", f"Only {sa['t1']} of {sa['n']} alerted calls reached Target 1: raise the alert score or add a veto.", sa["n"]))
+    paid = [d for d in (follow or []) if d.get("levels_after") and "SL" not in d["levels_after"]]
+    if paid:
+        recs.append(("EARLY_EXIT_COST", f"{len(paid)} of {len(follow)} early exit(s) went on to reach a target: consider a longer time stop or a stricter "
+                     f"momentum-exit rule (the windows now scale with the time left; see the weekly count).", len(follow)))
     return recs
 
 
@@ -271,11 +275,7 @@ def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
         learned.append("nothing stands out from today's trades alone; the pattern needs more days")
     lines += [f"  • {t}" for t in learned]
 
-    recs = recommendations(today)
-    paid = [d for d in (follow or []) if d.get("levels_after") and "SL" not in d["levels_after"]]
-    if paid:
-        recs.append(("EARLY_EXIT_COST", f"{len(paid)} of {len(follow)} early exit(s) went on to reach a target: consider a longer time stop or a stricter "
-                     f"momentum-exit rule (the windows now scale with the time left; see the weekly count).", len(follow)))
+    recs = recommendations(today, follow)
     lines.append("\n\U0001F527 <b>Recommended tuning</b> <i>(not applied - for Friday's review)</i>")
     if recs:
         for _code, text, n in recs:
@@ -286,9 +286,9 @@ def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
     return "\n".join(lines)
 
 
-def save_recommendations(rows, day: str, journal_dir: str) -> int:
+def save_recommendations(rows, day: str, journal_dir: str, follow=None) -> int:
     """Write today's recommendation codes (replacing an earlier write of the same day) for the Friday review."""
-    recs = recommendations([r for r in rows if r.get("date") == day])
+    recs = recommendations([r for r in rows if r.get("date") == day], follow)
     path = os.path.join(journal_dir, "lab", "recommendations.jsonl")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     old = []
