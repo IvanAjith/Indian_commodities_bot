@@ -683,9 +683,10 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 if not leg or not leg.ltp or not rows5:
                     continue
                 a = tradewatch.assess(rows5, pos.option_type, pos.entry, leg.ltp, pos.peak_price, pos.opened_at, now, pos.target1,
-                                      t1_done=pos.t1_alerted, live_price=snap.spot, delta=((pos.context or {}).get("plan") or {}).get("delta"))
+                                      t1_done=pos.t1_alerted, live_price=snap.spot, time_stop_min=config.time_stop_minutes(pos.opened_at) + pos.tstop_extra, delta=((pos.context or {}).get("plan") or {}).get("delta"))
                 if a.state == "UNKNOWN":
                     continue
+                pos.watch_right_side = not (a.facts.get("vwap_wrong_side") or a.facts.get("ema5_against"))
                 prev = pos.watch_state
                 pos.watch_health = a.health
                 if a.state == "EXIT" and prev != "EXIT":
@@ -961,11 +962,17 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         quick["at"] = time.time()
         live = [p for p in account.open_positions + account.shadow_positions
                 if p.status != "CLOSED" and p.lots_remaining > 0]
-        if not live:
+        followed = account.following()
+        if not live and not followed:
             return
         try:
-            prices = provider.quick_prices({(p.symbol, p.strike, p.option_type, p.expiry) for p in live})
+            prices = provider.quick_prices({(p.symbol, p.strike, p.option_type, p.expiry) for p in live + followed})
             ranges = getattr(provider, "last_ranges", {}) or {}
+            for p in followed:                                   # trades closed early: did the option go on to reach its targets?
+                key = (p.symbol, p.strike, p.option_type, p.expiry)
+                if prices.get(key):
+                    account.follow_up(p, prices[key], *(ranges.get(key) or (None, None)))
+            account.save_follow_rows()
             for p in live:
                 key = (p.symbol, p.strike, p.option_type, p.expiry)
                 ltp = prices.get(key)
@@ -1070,6 +1077,8 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 # the day's last session: nothing is held overnight - close whatever is still open at the latest price
                 closed = account.close_all(_price)
                 print(f"[monitor] final session end - squared off {closed} open paper position(s).")
+            if config.FINAL_SESSION:
+                account.save_follow_rows(finish=True)       # the day is over: whatever early exits are still being followed are written as they stand
             handed_over = ([] if config.FINAL_SESSION else
                            [p for p in account.open_positions if p.status != "CLOSED" and p.lots_remaining > 0 and not p.shadow])
             _save_state()
@@ -1496,6 +1505,12 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                         account.observe_range(pos, leg.day_high, leg.day_low)          # a spike between two checks counts (targets/stops are resting orders)
                         if pos.status != "CLOSED":
                             account.mark_to_market(pos.symbol, pos.option_type, pos.strike, leg.ltp)
+                for pos in account.following():         # trades closed early: did the option go on to reach its targets?
+                    snap = snap_by_symbol.get(pos.symbol)
+                    leg = find_leg(snap, pos) if snap else None
+                    if leg and leg.ltp:
+                        account.follow_up(pos, leg.ltp, leg.day_high, leg.day_low)
+                account.save_follow_rows()
                 _trade_watch(snap_by_symbol, now)       # judge the open calls (silent while they are working)
                 print(f"[paper] running summary: {account.summary()}")
 

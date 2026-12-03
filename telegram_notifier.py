@@ -91,7 +91,7 @@ def format_signal_message(idea) -> str:
         pl = ctx.get("plan")
         if pl:
             plan_line = (f"\U0001F9EE Plan sized from the current range (about {pl['atr15']:.2f} per 15 minutes, delta {pl['delta']:.2f}): "
-                         f"T1 +{pl['t1']:g}%, stop -{pl['sl']:g}%. If Target 1 is not reached in {config.INTRADAY_TIME_STOP_MINUTES} minutes, exit at the market.\n\n")
+                         f"T1 +{pl['t1']:g}%, stop -{pl['sl']:g}%. If Target 1 is not reached in about {config.time_stop_minutes(dt.datetime.now()):.0f} minutes, exit at the market (more time is given while the trade stays healthy).\n\n")
     return (
         f"\U0001F6A8\U0001F6A8 <b>ENTRY ALERT - BUY NOW</b> \U0001F6A8\U0001F6A8\n"
         f"{label}"
@@ -165,7 +165,7 @@ def format_exit_message(position, level: str, lots: int, price: float) -> str:
                           f"Why: {getattr(position, 'watch_note', '') or 'the move is not working'}", result(per_lot), "<b>Close the trade</b>"])
 
     if level == "TSTOP":
-        return "\n".join([f"⌛ <b>Time stop</b> - {contract} (Target 1 was not reached within {config.INTRADAY_TIME_STOP_MINUTES} minutes)",
+        return "\n".join([f"⌛ <b>Time stop</b> - {contract} (Target 1 was not reached within {config.time_stop_minutes(position.opened_at) + getattr(position, 'tstop_extra', 0):.0f} minutes)",
                           result(per_lot), "<b>Close the trade</b>"])
 
     if level == "EXPIRY":

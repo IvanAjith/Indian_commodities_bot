@@ -152,7 +152,7 @@ limit. These are reasoned starting points - **every feature of every call is jou
 **A plan sized for these moves.** The daily-trend calls use a fixed +15/+30/+50% target and -18% stop, which an ATM option would need a >1% crude move to
 reach - far more than a 20-60 minute move gives. Intraday calls size their targets and stop from the **current 15-minute range** through the option's delta
 (T1 about 1 range, T2 1.8, T3 3; stop 1.2 ranges), clamped to T1 6-22%, T2 at most 40%, T3 at most 70% and stop 10-18% (in practice T1 about +6%, T2 about +10%, T3 about +15-18%, stop -10%), and they have a **time stop**: if Target 1 is not reached within
-75 minutes, the trade is closed at the market (the idea was a move within the hour). The alert shows the sizing.
+its time stop, the trade is closed at the market (see "The time stop" below). The alert shows the sizing.
 
 Intraday calls are journalled with `strategy = intraday` and reported separately in the weekly review and the nightly note. A call against the daily trend is
 faster and riskier by nature - treat the first weeks as evidence-gathering. All settings are `INTRADAY_*` in `config.py` (`INTRADAY_MOMENTUM_ENABLED = False`
@@ -175,7 +175,7 @@ engine uses, in the direction of the trade (a put is judged on a falling market)
 | State | Meaning | What you get |
 |---|---|---|
 | **✅ Favoring** | momentum is aligned with the trade and the premium is progressing | **nothing** - no noise while a trade works |
-| **⚠️ Watch** | the move is not as expected: weak momentum, 5-minute EMAs turned, price back on the wrong side of VWAP, or a large part of the 75-minute window gone with little progress | a message saying what is wrong, **what the bot is waiting for** (price back above/below VWAP, or Target 1 by the time stop at HH:MM) and the **level at which it will tell you to exit** (with the approximate premium). **At most 2 per trade**: the first only after the trade is 8 minutes old and the weakness has lasted 4 minutes in a row, the second only if it is still on watch 30 minutes later |
+| **⚠️ Watch** | the move is not as expected: weak momentum, 5-minute EMAs turned, price back on the wrong side of VWAP, or a large part of the time-stop window gone with little progress | a message saying what is wrong, **what the bot is waiting for** (price back above/below VWAP, or Target 1 by the time stop at HH:MM) and the **level at which it will tell you to exit** (with the approximate premium). **At most 2 per trade**: the first only after the trade is 8 minutes old and the weakness has lasted 4 minutes in a row, the second only if it is still on watch 30 minutes later |
 | **🚪 Exit** | the idea has failed | "EXIT ADVISORY - exit to protect capital" with the reason, and the **paper trade is closed at that price** (`MOMEXIT`), so the journal measures the advice |
 | **✅ Back on track** | a watched trade recovered | nothing (switchable: `TRADE_WATCH_RECOVERY_MESSAGE`) |
 
@@ -297,3 +297,12 @@ The tuning ideas are also written to `journal/lab/recommendations.jsonl`. The **
 ## A Telegram bot of its own
 
 With `DEDICATED_TELEGRAM = True` (config.py) the commodity bot has its own Telegram bot and chat (the `MCX_TELEGRAM_*` secrets), so the plain commands work here: `/trades`, `/pnl`, `/status`, `/summary`, `/help`, `/add`, `/close`, `/seen`. The `/com...` forms still answer, and the pinned list shows only the plain ones. Set it to `False` if the chat is ever shared with the NSE bot again, otherwise both bots would answer the same plain command.
+
+
+## The time stop (it scales with the time left)
+
+An intraday call that has not reached Target 1 is closed at the market when its **time stop** arrives. The wait is no longer a fixed 75 minutes: it is **45% of the time left until the 23:15 square-off when the call was opened, never under 60 and never over 180 minutes** (opened at 16:00: about 3 hours; at 19:30: about 100 minutes; at 21:00 or later: about 60). The alert states the figure for that call.
+
+At the time stop a trade that is **still healthy gets 30 more minutes**, again and again, until 3 hours or until fewer than 45 minutes are left before the square-off. Healthy = the trade watch says *favoring*, or the premium is within ±5% of entry with price on the right side of VWAP and the 5-minute EMAs not against the trade. A weak trade, one the watch has told to exit, or one more than 5% down is still closed on schedule (and the 10% stoploss always applies). Settings: `INTRADAY_TIME_STOP_MIN/MAX/SHARE/EXTEND/FLAT_BAND/NEED_LEFT` in `config.py`.
+
+**Early exits are followed.** After a time stop or a momentum exit the bot keeps watching that option for the rest of the day (using the day high/low, so a spike between checks counts) and records whether it later reached Target 1, 2, 3 or its stop. The result goes to `journal/follow.jsonl` and into the day report under "Exited early - what happened next"; if early exits keep turning out wrong, the report recommends a longer window. The weekly review counts how often.

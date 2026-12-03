@@ -145,8 +145,8 @@ def recommendations(rows) -> list:
 
     flat = [r for r in alerted if r.get("exit_level") == "TSTOP" and (r.get("peak_gain_pct") or 0) < 4]
     if flat:
-        recs.append(("SHORTER_TIME_STOP", f"{len(flat)} alerted call(s) never moved and waited out the whole {config.INTRADAY_TIME_STOP_MINUTES}-minute time "
-                     f"stop: consider a shorter time stop (about 60 min) or a stricter entry on trades with weak follow-through.", len(flat)))
+        recs.append(("SHORTER_TIME_STOP", f"{len(flat)} alerted call(s) never moved and waited out the whole time stop: check in the early-exit follow-up whether a "
+                     f"shorter window or a stricter entry on trades with weak follow-through would have been better.", len(flat)))
 
     nonwin = [r for r in alerted if not r.get("t1_reached")]
     win = [r for r in alerted if r.get("t1_reached")]
@@ -178,7 +178,35 @@ def recommendations(rows) -> list:
     return recs
 
 
-def daily_report(rows, day: str, final: bool = True) -> str:
+def follow_rows(journal_dir: str, day: str) -> list:
+    """What the day's early exits (time stop / momentum exit) did afterwards (journal/follow.jsonl; the last line per trade wins)."""
+    path = os.path.join(journal_dir, "follow.jsonl")
+    if not os.path.exists(path):
+        return []
+    last = {}
+    with open(path, encoding="utf-8") as fh:
+        for x in fh:
+            if x.strip():
+                d = json.loads(x)
+                if d.get("date") == day:
+                    last[(d["symbol"], d["strike"], d["option_type"], d["opened_at"])] = d
+    return list(last.values())
+
+
+def _follow_line(d) -> str:
+    name = f"{d['symbol']} {d['strike']:g} {d['option_type']}"
+    lv = d.get("levels_after") or []
+    how = "time stop" if d["exit_level"] == "TSTOP" else "momentum exit"
+    if "SL" in lv:
+        return f"{name}: closed by the {how} at {d['exit_clock']}; it then hit its stop - the exit saved money."
+    if lv:
+        return (f"{name}: closed by the {how} at {d['exit_clock']} (₹{d['exit_price']:.2f}); it then reached {', '.join(lv)} "
+                f"(peak ₹{d['peak_after']:.2f}, {d['peak_gain_after_pct']:+.0f}% from entry) - holding would have paid.")
+    return (f"{name}: closed by the {how} at {d['exit_clock']}; it then went nowhere "
+            f"(peak {d['peak_gain_after_pct']:+.0f}% from entry) - the exit was right.")
+
+
+def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
     """The Telegram text (HTML). rows: all journal rows (any date)."""
     today = [r for r in rows if r.get("date") == day]
     title = f"\U0001F9E0 <b>What today taught us - {day}</b>"
@@ -213,6 +241,10 @@ def daily_report(rows, day: str, final: bool = True) -> str:
         lines.append(f"  • {_name(r)}: {_money(r.get('a_pnl') or 0)}, {res if not ok else 'all targets'}. "
                      + (_why_worked(r) + "." if ok else _why_not_target(r) + "."))
 
+    if follow:
+        lines.append(f"\n\u23F1 <b>Exited early - what happened next</b> ({sum(1 for d in follow if d.get('levels_after') and 'SL' not in d['levels_after'])} "
+                     f"of {len(follow)} went on to reach a target)")
+        lines += [f"  • {_follow_line(d)}" for d in follow]
     lines.append("\n\U0001F4A1 <b>What we learn</b>")
     learned = []
     if sw and not [r for r in alerted if r.get("t1_reached")]:
@@ -240,6 +272,10 @@ def daily_report(rows, day: str, final: bool = True) -> str:
     lines += [f"  • {t}" for t in learned]
 
     recs = recommendations(today)
+    paid = [d for d in (follow or []) if d.get("levels_after") and "SL" not in d["levels_after"]]
+    if paid:
+        recs.append(("EARLY_EXIT_COST", f"{len(paid)} of {len(follow)} early exit(s) went on to reach a target: consider a longer time stop or a stricter "
+                     f"momentum-exit rule (the windows now scale with the time left; see the weekly count).", len(follow)))
     lines.append("\n\U0001F527 <b>Recommended tuning</b> <i>(not applied - for Friday's review)</i>")
     if recs:
         for _code, text, n in recs:
@@ -286,13 +322,13 @@ def weekly_section(journal_dir: str, since: dt.date) -> list:
             for code, ds in sorted(by.items(), key=lambda kv: -len(kv[1]))]
 
 
-def combined_report(rows, day: str, summary_text: str = "", nightly_note: str = "") -> str:
+def combined_report(rows, day: str, summary_text: str = "", nightly_note: str = "", follow=None) -> str:
     """The ONE message sent when the night session ends: the session summary (the bot's own text: signals, trade ledger, day total, plan comparison,
     health), then what today taught us, then - only when it has something to say - the rule-lab note."""
     parts = [f"\U0001F4CA <b>Day report - {day}</b>"]
     if summary_text.strip():
         parts.append(summary_text.strip())
-    parts.append(daily_report(rows, day, final=True))
+    parts.append(daily_report(rows, day, final=True, follow=follow))
     if nightly_note.strip():
         parts.append(nightly_note.strip())
     return "\n\n".join(parts)

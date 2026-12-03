@@ -28,6 +28,12 @@ def merge(src: str, dst: str) -> int:
         with open(os.path.join(dst, "trades.jsonl"), "a") as out:
             out.writelines(l if l.endswith("\n") else l + "\n" for l in lines)
         saved += len(lines)
+    fjsonl = os.path.join(src, "follow.jsonl")             # what early exits did afterwards (one line per trade; appended)
+    if os.path.exists(fjsonl):
+        with open(fjsonl) as fh:
+            flines = [l for l in fh if l.strip()]
+        with open(os.path.join(dst, "follow.jsonl"), "a") as out:
+            out.writelines(l if l.endswith("\n") else l + "\n" for l in flines)
     for name in sorted(os.listdir(src)):
         if not name.endswith(".md"):
             continue

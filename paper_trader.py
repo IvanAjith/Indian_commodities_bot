@@ -86,6 +86,9 @@ class PaperPosition:
     seen_low: float = 0.0
     watch_state: str = ""        # trade watch: "", "FAVORING", "WATCH" or "EXIT" (see tradewatch.py)
     watch_health: float = 0.0    # latest health score 0-100
+    tstop_extra: float = 0.0     # minutes the time stop has been pushed out because the trade stayed healthy (see _time_stop_extend)
+    watch_right_side: bool = False   # latest trade watch reading: price on the right side of VWAP and the 5-minute EMAs not against the trade
+    follow: dict = field(default_factory=dict)   # after an EARLY exit (TSTOP / MOMEXIT) the option is still followed: did it reach the targets afterwards?
     watch_msgs: int = 0          # how many WATCH messages this trade has had (capped by config.TRADE_WATCH_MAX_MESSAGES)
     watch_since: float = 0.0     # when the current unbroken WATCH spell began (epoch seconds; 0 = not in a WATCH spell)
     watch_msg_at: float = 0.0    # when the last WATCH message was sent (epoch seconds)
@@ -485,20 +488,100 @@ class PaperTradingAccount:
 
             # Time stop (intraday calls only): the idea was a move within the hour - if Target 1 has not been reached by now, get out at the market.
             if (pos.lots_remaining > 0 and not pos.t1_alerted and (pos.context or {}).get("strategy") == "intraday_momentum"
-                    and config.INTRADAY_TIME_STOP_MINUTES):
+                    and config.INTRADAY_TIME_STOP_MINUTES):   # (the setting being 0/None switches the time stop off)
                 try:
                     age = (now - dt.datetime.fromisoformat(pos.opened_at)).total_seconds() / 60
                 except (TypeError, ValueError):
                     age = 0
-                if age >= config.INTRADAY_TIME_STOP_MINUTES:
-                    self._fill(pos, "TSTOP", pos.lots_remaining, current_ltp)
-                    continue
+                if age >= config.time_stop_minutes(pos.opened_at) + pos.tstop_extra:
+                    if self._time_stop_extend(pos, age, current_ltp, now):
+                        pass                                          # healthy: the time stop moves out, the trade stays
+                    else:
+                        self._fill(pos, "TSTOP", pos.lots_remaining, current_ltp)
+                        continue
             # Square-off (night session, config.FORCE_EXIT_TIME = 23:15): close everything still open at the market price.
             if force_exit and pos.lots_remaining > 0 and not pos.held_over:
                 self._fill(pos, "TIME", pos.lots_remaining, current_ltp)
             # Expiry: an option cannot be held past its expiry.
             elif pos.lots_remaining > 0 and self.is_expired(pos, now):
                 self._fill(pos, "EXPIRY", pos.lots_remaining, current_ltp)
+
+    def _time_stop_extend(self, pos: PaperPosition, age: float, price: float, now) -> bool:
+        """At the time stop: a trade that is still healthy gets INTRADAY_TIME_STOP_EXTEND more minutes. Healthy = the trade watch says FAVORING, or the
+        premium is within +-FLAT_BAND of entry with price on the right side of VWAP and the 5-minute EMAs not against the trade. Never when the watch says
+        EXIT, when the trade has already run INTRADAY_TIME_STOP_MAX minutes, or when fewer than INTRADAY_TIME_STOP_NEED_LEFT minutes remain before
+        the square-off."""
+        if pos.watch_state == "EXIT" or age >= config.INTRADAY_TIME_STOP_MAX:
+            return False
+        if config.minutes_to_square_off(now) < config.INTRADAY_TIME_STOP_NEED_LEFT:
+            return False
+        gain = (price / pos.entry - 1.0) if pos.entry else 0.0
+        flat_ok = abs(gain) <= config.INTRADAY_TIME_STOP_FLAT_BAND and pos.watch_right_side
+        if not (pos.watch_state == "FAVORING" or flat_ok):
+            return False
+        pos.tstop_extra += config.INTRADAY_TIME_STOP_EXTEND
+        print(f"[paper] time stop of {pos.symbol} {pos.strike:g} {pos.option_type} moved out by {config.INTRADAY_TIME_STOP_EXTEND:g} min "
+              f"(still healthy, {gain * 100:+.1f}%; now {config.time_stop_minutes(pos.opened_at) + pos.tstop_extra:.0f} min)")
+        return True
+
+    # ---- what happened AFTER an early exit ----------------------------------------------------------------------------
+    def follow_up(self, pos: PaperPosition, ltp: float, day_high: float = None, day_low: float = None) -> bool:
+        """Keep following a trade that was closed early (time stop / momentum exit): record whether the option later reached Target 1/2/3 or its stop.
+        A new day high/low since the last look counts as a spike the price checks missed (the first look only sets the baseline). Returns True if
+        the follow-up finished."""
+        f = pos.follow
+        if not f or f.get("done") or not ltp:
+            return bool(f and f.get("done"))
+        hi, lo = ltp, ltp
+        if day_high and day_low:
+            if "hi" in f:
+                if day_high > f["hi"]:
+                    hi = max(hi, day_high)
+                if day_low < f["lo"]:
+                    lo = min(lo, day_low)
+            f["hi"] = max(f.get("hi", day_high), day_high)
+            f["lo"] = min(f.get("lo", day_low), day_low)
+        f["peak"], f["trough"] = max(f["peak"], hi), min(f["trough"], lo)
+        clock = dt.datetime.now().strftime("%H:%M")
+        seen = {e["level"] for e in f["events"]}
+        if lo <= pos.stoploss and not seen:
+            f["events"].append({"level": "SL", "clock": clock})
+            f["done"] = True
+        else:
+            for level, target in (("T1", pos.target1), ("T2", pos.target2), ("T3", pos.target3)):
+                if hi >= target and level not in seen:
+                    f["events"].append({"level": level, "clock": clock})
+            if any(e["level"] == "T3" for e in f["events"]):
+                f["done"] = True
+        return bool(f.get("done"))
+
+    def following(self) -> list:
+        return [p for p in self.open_positions if p.status == "CLOSED" and p.follow and not p.follow.get("done") and not p.shadow]
+
+    def save_follow_rows(self, directory: str = None, finish: bool = False) -> int:
+        """Append the finished follow-ups (all of them when `finish`, e.g. at the end of the day) to journal/follow.jsonl once each."""
+        directory = directory or config.JOURNAL_DIR
+        n = 0
+        for p in self.open_positions:
+            f = p.follow
+            if not f or f.get("saved") or p.shadow:
+                continue
+            if not f.get("done"):
+                if not finish:
+                    continue
+                f["done"], f["ended"] = True, "session end"
+            f["saved"] = True
+            row = {"date": str(p.opened_at)[:10], "symbol": p.symbol, "option_type": p.option_type, "strike": p.strike, "expiry": p.expiry,
+                   "opened_at": p.opened_at, "entry": p.entry, "exit_level": f["exit_level"], "exit_clock": f["exit_clock"], "exit_price": f["exit_price"],
+                   "peak_after": round(f["peak"], 2), "trough_after": round(f["trough"], 2),
+                   "peak_gain_after_pct": round((f["peak"] / p.entry - 1) * 100, 1) if p.entry else None,
+                   "levels_after": [e["level"] for e in f["events"]], "ended": f.get("ended", "stop or targets"), "target1": p.target1,
+                   "target2": p.target2, "target3": p.target3, "stoploss": p.stoploss}
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, "follow.jsonl"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            n += 1
+        return n
 
     def exit_position(self, pos: PaperPosition, price: float, level: str):
         """Close the whole remaining position at `price` with the given level (used by the trade watch: level MOMEXIT)."""
@@ -609,6 +692,9 @@ class PaperTradingAccount:
             self._append_log(fill)
         pos.status = "CLOSED" if pos.lots_remaining <= 0 else "PARTIAL"
         if pos.status == "CLOSED":
+            if level in ("TSTOP", "MOMEXIT") and not pos.shadow:
+                pos.follow = {"exit_level": level, "exit_clock": dt.datetime.now().strftime("%H:%M"), "exit_price": price, "peak": price, "trough": price,
+                              "events": [], "done": False}
             if not pos.shadow:
                 self._append_result(pos)
             try:

@@ -563,7 +563,13 @@ TRADE_WATCH_REPEAT_MINUTES = 30            # the 2nd message only if the trade i
 TRADE_WATCH_RECOVERY_MESSAGE = False       # no 'back on track' message (it would only add noise)
 
 # A momentum trade that has not reached Target 1 this many minutes after entry is closed at the market (the idea was a move within the hour).
-INTRADAY_TIME_STOP_MINUTES = 75
+INTRADAY_TIME_STOP_MINUTES = 75            # the old fixed window; now only the fallback (see time_stop_minutes() at the end of this file)
+INTRADAY_TIME_STOP_MIN = 60                # the wait before the time stop is a share of the time left until the day's square-off, never under this ...
+INTRADAY_TIME_STOP_MAX = 180               # ... and never over this (minutes)
+INTRADAY_TIME_STOP_SHARE = 0.45
+INTRADAY_TIME_STOP_EXTEND = 30             # at the time stop a still-healthy trade is given this many more minutes, again and again, up to the cap
+INTRADAY_TIME_STOP_FLAT_BAND = 0.05        # 'healthy but flat' = the premium within +-5% of entry, price on the right side of VWAP, 5-minute EMAs not against it
+INTRADAY_TIME_STOP_NEED_LEFT = 45          # no extension when fewer minutes than this are left before the square-off
 
 
 # ---- Manual corrections to the paper ledger ---------------------------------------------------------------------------
@@ -578,3 +584,26 @@ PAPER_CORRECTIONS = [
 ]
 
 DAY_SUMMARY_FILE = "day_summary.html"      # written by the night session at its end; rule_lab.py --final sends it together with the day's learning as ONE message
+
+
+def final_square_off() -> str:
+    """The day's last square-off time (e.g. "23:15"): nothing is held after it."""
+    times = [s.get("square_off") for s in SESSIONS.values() if s.get("square_off")]
+    return max(times) if times else "23:15"
+
+
+def minutes_to_square_off(when) -> float:
+    """Minutes from `when` (a datetime) to the day's square-off."""
+    hh, mm = final_square_off().split(":")
+    end = when.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+    return (end - when).total_seconds() / 60.0
+
+
+def time_stop_minutes(opened_at) -> float:
+    """How long an intraday call may stay open without reaching Target 1 before the time stop: a share of the time left until the square-off when it was
+    opened (a trade opened at 16:00 can wait about 3 hours, one opened at 22:00 only 60 minutes), between INTRADAY_TIME_STOP_MIN and _MAX."""
+    import datetime as _dt
+    if isinstance(opened_at, str):
+        opened_at = _dt.datetime.fromisoformat(opened_at)
+    left = minutes_to_square_off(opened_at)
+    return max(INTRADAY_TIME_STOP_MIN, min(INTRADAY_TIME_STOP_MAX, INTRADAY_TIME_STOP_SHARE * left))

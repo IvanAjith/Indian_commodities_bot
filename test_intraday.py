@@ -305,6 +305,9 @@ class TimeStopTests(unittest.TestCase):
         os.chdir(self.tmp)
         self.addCleanup(os.chdir, self._cwd)
         self.far = (dt.date.today() + dt.timedelta(days=20)).strftime("%d%b%Y").upper()
+        for k in ("INTRADAY_TIME_STOP_MIN", "INTRADAY_TIME_STOP_MAX"):         # a fixed 75-minute window: these tests are about the stop itself
+            self.addCleanup(setattr, config, k, getattr(config, k))
+            setattr(config, k, config.INTRADAY_TIME_STOP_MINUTES)
 
     def idea(self, strategy):
         ctx = {"is_index": True}

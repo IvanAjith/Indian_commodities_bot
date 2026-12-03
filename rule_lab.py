@@ -461,7 +461,7 @@ def main():
         from telegram_notifier import send_telegram_message
         path = args.summary_file or config.DAY_SUMMARY_FILE
         summary = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-        if not send_telegram_message(learning.combined_report(all_rows, day, summary, notes["nightly"])):
+        if not send_telegram_message(learning.combined_report(all_rows, day, summary, notes["nightly"], learning.follow_rows(args.journal_dir, day))):
             raise SystemExit("the day report could not be sent")
     irows = [r for r in rows if r.get("strategy") == "intraday"]
     rows = [r for r in rows if r.get("strategy") != "intraday"]      # the daily-rule replays assume a daily-trend score
