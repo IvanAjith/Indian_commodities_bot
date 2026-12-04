@@ -607,3 +607,5 @@ def time_stop_minutes(opened_at) -> float:
         opened_at = _dt.datetime.fromisoformat(opened_at)
     left = minutes_to_square_off(opened_at)
     return max(INTRADAY_TIME_STOP_MIN, min(INTRADAY_TIME_STOP_MAX, INTRADAY_TIME_STOP_SHARE * left))
+
+POST_T1_LOOSE_STOP_PCT = 3.0               # follow-up only: after a stop back at cost the option is still watched, and the report says whether T2/T3 came before a drop of this % under entry

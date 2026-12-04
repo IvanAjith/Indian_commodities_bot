@@ -128,6 +128,23 @@ class ExtendTests(unittest.TestCase):
         self.assertIn("Exited early - what happened next", rep)
         self.assertIn("the exit saved money", rep)
 
+    def test_cost_stop_after_target_1_is_followed_with_a_looser_stop(self):
+        a, pos = self.make((19, 0))
+        self.mark(a, at(19, 10), 107.0)                              # Target 1 books a lot, the stop moves to cost
+        self.mark(a, at(19, 20), 99.0)                               # falls back through cost: the rest is stopped
+        self.assertEqual(pos.status, "CLOSED")
+        self.assertEqual(pos.follow.get("kind"), "cost_stop")
+        self.assertEqual(pos.follow["stop"], round(pos.entry * (1 - config.POST_T1_LOOSE_STOP_PCT / 100), 2))
+        pt.dt = fake_now(at(19, 30))
+        a.follow_up(pos, 99.5, 100.0, 98.0)                          # baseline
+        a.follow_up(pos, 112.0, 113.0, 98.0)                         # then T2 (110)
+        self.assertEqual([e["level"] for e in pos.follow["events"]], ["T2"])
+        a.follow_up(pos, 95.0, 113.0, 94.0)                          # then a drop under the loose stop: finished
+        self.assertTrue(pos.follow["done"])
+        d = os.path.join(self.tmp, "j")
+        a.save_follow_rows(d)
+        self.assertIn("a looser stop would have paid", learning._follow_line(learning.follow_rows(d, "2026-12-02")[0]))
+
 
 if __name__ == "__main__":
     unittest.main()

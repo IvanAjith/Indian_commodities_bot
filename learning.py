@@ -177,8 +177,8 @@ def recommendations(rows, follow=None) -> list:
         recs.append(("FILTERS_TOO_LOOSE", f"Only {sa['t1']} of {sa['n']} alerted calls reached Target 1: raise the alert score or add a veto.", sa["n"]))
     paid = [d for d in (follow or []) if d.get("levels_after") and "SL" not in d["levels_after"]]
     if paid:
-        recs.append(("EARLY_EXIT_COST", f"{len(paid)} of {len(follow)} early exit(s) went on to reach a target: consider a longer time stop or a stricter "
-                     f"momentum-exit rule (the windows now scale with the time left; see the weekly count).", len(follow)))
+        recs.append(("EARLY_EXIT_COST", f"{len(paid)} of {len(follow)} early exit(s) went on to reach a target: consider a longer time stop, a stricter momentum-exit "
+                     f"rule or (for stops at cost after Target 1) a looser stop after Target 1; see the weekly count.", len(follow)))
     return recs
 
 
@@ -200,7 +200,12 @@ def follow_rows(journal_dir: str, day: str) -> list:
 def _follow_line(d) -> str:
     name = f"{d['symbol']} {d['strike']:g} {d['option_type']}"
     lv = d.get("levels_after") or []
-    how = "time stop" if d["exit_level"] == "TSTOP" else "momentum exit"
+    how = {"TSTOP": "time stop", "MOMEXIT": "momentum exit"}.get(d["exit_level"], "stop back at cost after Target 1")
+    if d.get("kind") == "cost_stop":
+        if "SL" in lv or not lv:
+            return f"{name}: stopped at cost after Target 1 ({d['exit_clock']}); the rest then did not reach T2/T3 - the cost stop lost nothing."
+        return (f"{name}: stopped at cost after Target 1 ({d['exit_clock']}); it then reached {', '.join(lv)} (peak ₹{d['peak_after']:.2f}) before "
+                f"a {config.POST_T1_LOOSE_STOP_PCT:g}% drop under entry - a looser stop would have paid.")
     if "SL" in lv:
         return f"{name}: closed by the {how} at {d['exit_clock']}; it then hit its stop - the exit saved money."
     if lv:
@@ -233,7 +238,9 @@ def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
                      + (f" It worked with: {'; '.join(goods)}." if goods else ""))
     sl = [r for r in silent if not r.get("t1_reached")]
     if sl:
-        lines.append(f"  ({len(sl)} silent call(s) did not reach Target 1.)")
+        lines.append(f"  Silent calls that did not reach Target 1: {len(sl)} ({_money(sum(r.get('a_pnl') or 0 for r in sl))})")
+        for r in sl:
+            lines.append(f"  • {_name(r)}: {_money(r.get('a_pnl') or 0)}. {_why_not_target(r)}.")
 
     miss = [r for r in alerted if r.get("outcome") != "ALL_TARGETS"]
     lines.append(f"\n\U0001F4E2 <b>Why the alerted calls did what they did</b> ({len(alerted) - len(miss)} of {len(alerted)} hit all targets)")
@@ -326,6 +333,8 @@ def combined_report(rows, day: str, summary_text: str = "", nightly_note: str = 
     """The ONE message sent when the night session ends: the session summary (the bot's own text: signals, trade ledger, day total, plan comparison,
     health), then what today taught us, then - only when it has something to say - the rule-lab note."""
     parts = [f"\U0001F4CA <b>Day report - {day}</b>"]
+    # the bot's own 'silent tracking' line only knows the night session's silent trades; the learning part below covers the whole day
+    summary_text = "\n".join(x for x in summary_text.split("\n") if not x.startswith("\U0001F507 Silent tracking"))
     if summary_text.strip():
         parts.append(summary_text.strip())
     parts.append(daily_report(rows, day, final=True, follow=follow))

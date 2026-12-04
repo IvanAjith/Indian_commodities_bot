@@ -544,15 +544,19 @@ class PaperTradingAccount:
         f["peak"], f["trough"] = max(f["peak"], hi), min(f["trough"], lo)
         clock = dt.datetime.now().strftime("%H:%M")
         seen = {e["level"] for e in f["events"]}
-        if lo <= pos.stoploss and not seen:
+        stop = f.get("stop", pos.stoploss)
+        levels = (("T2", pos.target2), ("T3", pos.target3)) if f.get("kind") == "cost_stop" else (("T1", pos.target1), ("T2", pos.target2), ("T3", pos.target3))
+        if lo <= stop and not seen:
             f["events"].append({"level": "SL", "clock": clock})
             f["done"] = True
         else:
-            for level, target in (("T1", pos.target1), ("T2", pos.target2), ("T3", pos.target3)):
+            for level, target in levels:
                 if hi >= target and level not in seen:
                     f["events"].append({"level": level, "clock": clock})
             if any(e["level"] == "T3" for e in f["events"]):
                 f["done"] = True
+            elif lo <= stop and f["events"]:
+                f["done"], f["ended"] = True, "stop after a target"
         return bool(f.get("done"))
 
     def following(self) -> list:
@@ -575,7 +579,7 @@ class PaperTradingAccount:
                    "opened_at": p.opened_at, "entry": p.entry, "exit_level": f["exit_level"], "exit_clock": f["exit_clock"], "exit_price": f["exit_price"],
                    "peak_after": round(f["peak"], 2), "trough_after": round(f["trough"], 2),
                    "peak_gain_after_pct": round((f["peak"] / p.entry - 1) * 100, 1) if p.entry else None,
-                   "levels_after": [e["level"] for e in f["events"]], "ended": f.get("ended", "stop or targets"), "target1": p.target1,
+                   "kind": f.get("kind", "early_exit"), "levels_after": [e["level"] for e in f["events"]], "ended": f.get("ended", "stop or targets"), "target1": p.target1,
                    "target2": p.target2, "target3": p.target3, "stoploss": p.stoploss}
             os.makedirs(directory, exist_ok=True)
             with open(os.path.join(directory, "follow.jsonl"), "a", encoding="utf-8") as fh:
@@ -692,9 +696,14 @@ class PaperTradingAccount:
             self._append_log(fill)
         pos.status = "CLOSED" if pos.lots_remaining <= 0 else "PARTIAL"
         if pos.status == "CLOSED":
-            if level in ("TSTOP", "MOMEXIT") and not pos.shadow:
+            cost_stop = (level == "SL" and pos.stoploss >= pos.entry and any(f.level in ("T1", "T2") for f in pos.fills))
+            if (level in ("TSTOP", "MOMEXIT") or cost_stop) and not pos.shadow:
                 pos.follow = {"exit_level": level, "exit_clock": dt.datetime.now().strftime("%H:%M"), "exit_price": price, "peak": price, "trough": price,
                               "events": [], "done": False}
+                if cost_stop:
+                    # stopped back at cost after Target 1: did the rest go on to reach T2/T3 before falling a little under the entry (a looser post-T1 stop)?
+                    pos.follow["kind"] = "cost_stop"
+                    pos.follow["stop"] = round(pos.entry * (1 - config.POST_T1_LOOSE_STOP_PCT / 100), 2)
             if not pos.shadow:
                 self._append_result(pos)
             try:
