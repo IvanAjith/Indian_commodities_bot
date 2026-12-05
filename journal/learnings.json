@@ -1,0 +1,18 @@
+{
+  "generated": "2026-12-05",
+  "trades": 31,
+  "suggestions": [
+    {
+      "type": "avoid",
+      "factor": "opening",
+      "evidence": "11 trades with 'entered in the volatile first half hour' won 36% vs 55% without (20 trades)",
+      "action": "Consider waiting about 30 minutes after the commodity day starts before taking signals."
+    },
+    {
+      "type": "strong group",
+      "factor": "Open interest: no OI confirmation",
+      "evidence": "11 trades, win rate 64% (overall 48%), average +₹418 per trade",
+      "action": "This group does well (Open interest: no OI confirmation) - consider favouring it (e.g. a higher score floor if it is a score band)."
+    }
+  ]
+}
