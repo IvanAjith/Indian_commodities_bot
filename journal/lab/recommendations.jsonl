@@ -6,3 +6,5 @@
 {"date": "2026-12-03", "code": "RISK_STRETCHED", "text": "'the trend was already stretched (RSI 70+ for a call, 30- for a put)' was present in 1 alerted call(s) that missed Target 1 and in none of the winners: Skip or down-weight calls when RSI is 70+ and puts when RSI is 30 or below - the move may be exhausted.", "n": 1}
 {"date": "2026-12-03", "code": "FILTERS_TOO_LOOSE", "text": "Only 1 of 4 alerted calls reached Target 1: raise the alert score or add a veto.", "n": 4}
 {"date": "2026-12-07", "code": "LOWER_ALERT_SCORE", "text": "Silent calls scoring just under the alert score did well (2 of 2 reached Target 1): consider lowering the alert score by about 5 points, and check on the week's data that the extra calls also win.", "n": 2}
+{"date": "2026-12-08", "code": "RISK_CHASED", "text": "'the stock had already made a big move today' was present in 3 alerted call(s) that missed Target 1 and in none of the winners: Avoid entries after a large same-direction move; wait for a pullback.", "n": 3}
+{"date": "2026-12-08", "code": "FILTERS_TOO_LOOSE", "text": "Only 1 of 5 alerted calls reached Target 1: raise the alert score or add a veto.", "n": 5}
