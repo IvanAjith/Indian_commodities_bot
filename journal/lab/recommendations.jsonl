@@ -9,3 +9,4 @@
 {"date": "2026-12-08", "code": "RISK_CHASED", "text": "'the stock had already made a big move today' was present in 3 alerted call(s) that missed Target 1 and in none of the winners: Avoid entries after a large same-direction move; wait for a pullback.", "n": 3}
 {"date": "2026-12-08", "code": "FILTERS_TOO_LOOSE", "text": "Only 1 of 5 alerted calls reached Target 1: raise the alert score or add a veto.", "n": 5}
 {"date": "2026-12-08", "code": "EARLY_EXIT_COST", "text": "1 of 2 early exit(s) went on to reach a target: consider a longer time stop, a stricter momentum-exit rule or (for stops at cost after Target 1) a looser stop after Target 1; see the weekly count.", "n": 2}
+{"date": "2026-12-10", "code": "RISK_LATE_ENTRY", "text": "'entered late in the day with little time left' was present in 1 alerted call(s) that missed Target 1 and in none of the winners: Stop new entries about 50 minutes before the last-alert time.", "n": 1}
