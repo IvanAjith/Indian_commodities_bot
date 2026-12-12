@@ -1,18 +1,48 @@
 {
-  "generated": "2026-12-05",
-  "trades": 31,
+  "generated": "2026-12-12",
+  "trades": 96,
   "suggestions": [
     {
       "type": "avoid",
-      "factor": "opening",
-      "evidence": "11 trades with 'entered in the volatile first half hour' won 36% vs 55% without (20 trades)",
-      "action": "Consider waiting about 30 minutes after the commodity day starts before taking signals."
+      "factor": "low_volume",
+      "evidence": "89 trades with 'volume was weak' won 40% vs 71% without (7 trades)",
+      "action": "Require a higher volume ratio before alerting (try 2x or more)."
+    },
+    {
+      "type": "avoid",
+      "factor": "late_entry",
+      "evidence": "16 trades with 'entered late in the day with little time left' won 12% vs 49% without (80 trades)",
+      "action": "Stop new entries about 50 minutes before the last-alert time."
+    },
+    {
+      "type": "avoid",
+      "factor": "intraday_against",
+      "evidence": "9 trades with 'the stock's 15-minute trend was against the trade at entry' won 11% vs 46% without (87 trades)",
+      "action": "Require the 15-minute trend (EMA9 vs EMA20) to agree with the trade before alerting (the call is based on the daily trend only)."
+    },
+    {
+      "type": "favour",
+      "factor": "intraday_agrees",
+      "evidence": "86 trades with 'the stock's 15-minute trend agreed with the trade at entry' won 47% vs 10% without (10 trades)",
+      "action": "Consider favouring (or requiring) this: e.g. a score bonus or a filter - needs your approval."
+    },
+    {
+      "type": "weak group",
+      "factor": "Entry time: 30-90 min",
+      "evidence": "12 trades, win rate 25% (overall 43%), average -₹2,509 per trade",
+      "action": "Consider skipping or tightening signals in this group (Entry time: 30-90 min)."
     },
     {
       "type": "strong group",
-      "factor": "Open interest: no OI confirmation",
-      "evidence": "11 trades, win rate 64% (overall 48%), average +₹418 per trade",
-      "action": "This group does well (Open interest: no OI confirmation) - consider favouring it (e.g. a higher score floor if it is a score band)."
+      "factor": "Entry time: 90-180 min",
+      "evidence": "18 trades, win rate 67% (overall 43%), average +₹478 per trade",
+      "action": "This group does well (Entry time: 90-180 min) - consider favouring it (e.g. a higher score floor if it is a score band)."
+    },
+    {
+      "type": "weak group",
+      "factor": "Entry time: after 300 min",
+      "evidence": "19 trades, win rate 26% (overall 43%), average -₹2,096 per trade",
+      "action": "Consider skipping or tightening signals in this group (Entry time: after 300 min)."
     }
   ]
 }
