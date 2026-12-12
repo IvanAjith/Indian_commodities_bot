@@ -149,6 +149,9 @@ def facts(pos) -> dict:
         "worst_dip_pct": round((pos.trough_price / entry - 1) * 100, 1) if entry and pos.trough_price else None,
         "a_capital": a_cap, "a_returned": a_ret, "a_pnl": a_pnl,
         "b_capital": b_cap, "b_returned": b_ret, "b_pnl": b_pnl,
+        "exit_rule": (getattr(pos, "watch_rule", "") or None) if levels and levels[-1] == "MOMEXIT" else None,
+        "exit_reason": (getattr(pos, "watch_note", "") or None) if levels and levels[-1] == "MOMEXIT" else None,
+        "exit_loss_pct": round((pos.fills[-1].price / entry - 1) * 100, 1) if pos.fills and entry and levels and levels[-1] in ("MOMEXIT", "TSTOP") else None,
     }
 
 
@@ -342,6 +345,12 @@ def record_trade(pos, directory: str = None):
     d = diagnose(f, pos)
     row = dict(f)
     row.update({k: d[k] for k in ("outcome", "outcome_label", "win", "risk_codes", "good_codes", "lesson")})
+    if getattr(config, "CANDIDATE_ENABLED", False):
+        try:                                   # background rules: only a tag on the row, nothing live changes (see candidate.py)
+            import candidate
+            row["candidate"] = candidate.verdict(row)
+        except Exception as exc:
+            print(f"[journal] candidate tag skipped (not fatal): {exc}")
     with open(os.path.join(directory, "trades.jsonl"), "a") as fh:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     md_path = os.path.join(directory, f"{f['date']}.md")

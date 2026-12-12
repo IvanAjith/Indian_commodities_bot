@@ -43,6 +43,7 @@ class Assessment:
     exit_if: str = ""                   # the level at which it will tell you to exit (WATCH)
     exit_reason: str = ""               # why to exit now (EXIT)
     exit_level: float = None            # underlying level used in exit_if
+    rule: str = ""                      # which exit rule fired (E1..E4), kept in the journal so the review can see which one exits too early
     facts: dict = field(default_factory=dict)
 
 
@@ -94,15 +95,15 @@ def assess(rows5, option_type: str, entry: float, premium: float, peak: float, o
     # --- exit rules ---
     if wrong_vwap_2 and ema_against and gain <= -0.02:
         return Assessment("EXIT", health, exit_reason="the market has turned against the trade: it closed back through VWAP twice and the 5-minute EMAs flipped",
-                          facts=facts)
+                          facts=facts, rule="E1")
     if peak_gain >= 0.05 and gain <= peak_gain * 0.3 and ema_against:
         return Assessment("EXIT", health, exit_reason=f"most of the profit has been given back (peak +{peak_gain * 100:.0f}%, now {gain * 100:+.0f}%) "
-                                                      f"and the 5-minute momentum has flipped against the trade", facts=facts)
+                                                      f"and the 5-minute momentum has flipped against the trade", facts=facts, rule="E2")
     if (not t1_done) and frac_t >= 0.7 and progress < 0.25 and health < 45:
         return Assessment("EXIT", health, exit_reason=f"no follow-through: {elapsed:.0f} minutes in and the premium is still {progress * 100:.0f}% of the way to Target 1 "
-                                                      f"with weak momentum - not waiting for the time stop", facts=facts)
+                                                      f"with weak momentum - not waiting for the time stop", facts=facts, rule="E3")
     if health < 25 and losing:
-        return Assessment("EXIT", health, exit_reason="the momentum has collapsed while the trade is losing", facts=facts)
+        return Assessment("EXIT", health, exit_reason="the momentum has collapsed while the trade is losing", facts=facts, rule="E4")
 
     # --- watch / favouring ---
     reasons = []

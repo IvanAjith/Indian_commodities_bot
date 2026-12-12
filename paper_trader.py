@@ -93,6 +93,7 @@ class PaperPosition:
     watch_since: float = 0.0     # when the current unbroken WATCH spell began (epoch seconds; 0 = not in a WATCH spell)
     watch_msg_at: float = 0.0    # when the last WATCH message was sent (epoch seconds)
     watch_note: str = ""         # why the trade watch advised an exit (shown in the exit message and the journal)
+    watch_rule: str = ""         # which trade-watch exit rule fired (E1..E4); journal only
     last_price: float = 0.0     # latest premium seen (carried between sessions; used to settle a position whose contract has expired)
 
     def actual_pnl(self, price: float = None) -> float:
@@ -525,6 +526,19 @@ class PaperTradingAccount:
         return True
 
     # ---- what happened AFTER an early exit ----------------------------------------------------------------------------
+    @staticmethod
+    def _follow_stop(pos: PaperPosition, f: dict, seen: set) -> float:
+        """The stop the live plan would be using while we follow an early exit: the position's own stop at exit, moved up exactly as the plan does (to cost after
+        Target 1, to Target 1 after Target 2). A cost-stop follow keeps its own looser stop."""
+        if f.get("kind") == "cost_stop":
+            return f.get("stop", pos.stoploss)
+        stop = pos.stoploss
+        if "T2" in seen:
+            stop = max(stop, pos.target1)
+        elif "T1" in seen:
+            stop = max(stop, pos.entry)
+        return stop
+
     def follow_up(self, pos: PaperPosition, ltp: float, day_high: float = None, day_low: float = None) -> bool:
         """Keep following a trade that was closed early (time stop / momentum exit): record whether the option later reached Target 1/2/3 or its stop.
         A new day high/low since the last look counts as a spike the price checks missed (the first look only sets the baseline). Returns True if
@@ -542,22 +556,47 @@ class PaperTradingAccount:
             f["hi"] = max(f.get("hi", day_high), day_high)
             f["lo"] = min(f.get("lo", day_low), day_low)
         f["peak"], f["trough"] = max(f["peak"], hi), min(f["trough"], lo)
+        f["last"] = ltp
         clock = dt.datetime.now().strftime("%H:%M")
         seen = {e["level"] for e in f["events"]}
-        stop = f.get("stop", pos.stoploss)
+        stop = self._follow_stop(pos, f, seen)
         levels = (("T2", pos.target2), ("T3", pos.target3)) if f.get("kind") == "cost_stop" else (("T1", pos.target1), ("T2", pos.target2), ("T3", pos.target3))
         if lo <= stop and not seen:
             f["events"].append({"level": "SL", "clock": clock})
-            f["done"] = True
+            f["done"], f["end_price"] = True, stop
         else:
             for level, target in levels:
                 if hi >= target and level not in seen:
                     f["events"].append({"level": level, "clock": clock})
             if any(e["level"] == "T3" for e in f["events"]):
-                f["done"] = True
-            elif lo <= stop and f["events"]:
+                f["done"], f["end_price"] = True, pos.target3
+            elif lo <= self._follow_stop(pos, f, {e["level"] for e in f["events"]}) and f["events"]:
                 f["done"], f["ended"] = True, "stop after a target"
+                f["end_price"] = self._follow_stop(pos, f, {e["level"] for e in f["events"]})
         return bool(f.get("done"))
+
+    @staticmethod
+    def _held_on(pos: PaperPosition, f: dict) -> dict:
+        """What holding on would have paid after an early exit, replayed on the live plan (one lot sold at each target reached, the stop moved up as the plan
+        does, the rest at the stop or - if nothing ended it - at the last price seen). No slippage is applied, so treat it as an estimate."""
+        lots, size, entry = f.get("lots_at_exit") or 0, pos.lot_size, pos.entry
+        targets = {"T1": pos.target1, "T2": pos.target2, "T3": pos.target3}
+        booked = {x.level for x in pos.fills[:-1]}
+        got, left = 0.0, lots
+        for e in f["events"]:
+            if e["level"] in targets and e["level"] not in booked and left > 0:
+                got += (targets[e["level"]] - entry) * size
+                left -= 1
+        end = f.get("end_price") or f.get("last") or f["exit_price"]
+        got += left * (end - entry) * size
+        actual = round(sum(x.pnl for x in pos.fills), 2)
+        held = round(f.get("pnl_before", 0.0) + got, 2)
+        out = {"exit_loss_pct": f.get("loss_pct"), "minutes_open": f.get("minutes_open"), "exit_rule": f.get("rule", ""), "exit_reason": f.get("reason", ""),
+               "lots_at_exit": lots, "end_price": round(end, 2), "actual_pnl": actual, "held_pnl": held, "held_vs_actual": round(held - actual, 2)}
+        if f.get("exit_level") == "MOMEXIT":
+            import candidate
+            out["candidate_defer"] = candidate.momexit_defer(f.get("loss_pct"), f.get("minutes_open"))
+        return out
 
     def following(self) -> list:
         return [p for p in self.open_positions if p.status == "CLOSED" and p.follow and not p.follow.get("done") and not p.shadow]
@@ -581,6 +620,10 @@ class PaperTradingAccount:
                    "peak_gain_after_pct": round((f["peak"] / p.entry - 1) * 100, 1) if p.entry else None,
                    "kind": f.get("kind", "early_exit"), "levels_after": [e["level"] for e in f["events"]], "ended": f.get("ended", "stop or targets"), "target1": p.target1,
                    "target2": p.target2, "target3": p.target3, "stoploss": p.stoploss}
+            try:
+                row.update(self._held_on(p, f))
+            except Exception as exc:
+                print(f"[paper_trader] held-on figures not recorded (not fatal): {exc}")
             os.makedirs(directory, exist_ok=True)
             with open(os.path.join(directory, "follow.jsonl"), "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -700,6 +743,14 @@ class PaperTradingAccount:
             if (level in ("TSTOP", "MOMEXIT") or cost_stop) and not pos.shadow:
                 pos.follow = {"exit_level": level, "exit_clock": dt.datetime.now().strftime("%H:%M"), "exit_price": price, "peak": price, "trough": price,
                               "events": [], "done": False}
+                try:
+                    opened = dt.datetime.fromisoformat(pos.opened_at)
+                    pos.follow.update({"loss_pct": round((price / pos.entry - 1) * 100, 2) if pos.entry else None,
+                                       "minutes_open": round((dt.datetime.now() - opened).total_seconds() / 60, 1),
+                                       "lots_at_exit": lots, "pnl_before": round(sum(x.pnl for x in pos.fills[:-1]), 2),
+                                       "rule": pos.watch_rule, "reason": pos.watch_note if level == "MOMEXIT" else ""})
+                except Exception as exc:
+                    print(f"[paper_trader] follow context not recorded (not fatal): {exc}")
                 if cost_stop:
                     # stopped back at cost after Target 1: did the rest go on to reach T2/T3 before falling a little under the entry (a looser post-T1 stop)?
                     pos.follow["kind"] = "cost_stop"

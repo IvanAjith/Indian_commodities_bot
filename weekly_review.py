@@ -24,6 +24,7 @@ import datetime as dt
 import json
 import os
 
+import candidate
 import journal as jr
 
 MIN_BUCKET = 8        # a group needs at least this many trades before it is called strong/weak
@@ -326,6 +327,11 @@ def digest(week_rows, all_rows, period: str) -> str:
     return "\n".join(lines)
 
 
+def config_cut():
+    import config
+    return config.CANDIDATE_BUILT_ON_UNTIL
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--journal-dir", default="journal")
@@ -349,6 +355,12 @@ def main():
     report = render(week_rows, all_rows, period)
     if ideas:
         report += "\n## Tuning ideas raised by the daily learning this period (decide on Friday)\n\n" + "\n".join(ideas) + "\n"
+    try:
+        import candidate_report
+        crows, cfollow = candidate_report.load_journal(args.journal_dir)
+        report += "\n## Candidate rules vs live (background test, nothing was applied)\n\n" + "\n".join(candidate_report.full_lines(crows, cfollow)) + "\n"
+    except Exception as exc:
+        print(f"[weekly_review] candidate section skipped (not fatal): {exc}")
     out_dir = os.path.join(args.journal_dir, "weekly")
     os.makedirs(out_dir, exist_ok=True)
     iso = today.isocalendar()
@@ -365,6 +377,15 @@ def main():
         text = digest(week_rows, all_rows, period)
         if ideas:
             text += "\n\n\U0001F527 <b>Tuning ideas this week (how often each came back)</b>\n" + "\n".join(ideas[:6]) + "\n<i>Nothing changes until you decide.</i>"
+        try:
+            import candidate_report
+            crows, cfollow = candidate_report.load_journal(args.journal_dir)
+            after = [r for r in crows if r.get("alerted") and r.get("date", "") > config_cut()]
+            kept = [r for r in after if not candidate.blocked_by(r)]
+            text += (f"\n\n\U0001F9EA <b>Candidate rules (background test)</b>\nSince {config_cut()}: live {len(after)} alerts {candidate_report._money(candidate_report._pnl(after))}"
+                     f" vs candidate {len(kept)} alerts {candidate_report._money(candidate_report._pnl(kept))}. Full table in the weekly file.")
+        except Exception as exc:
+            print(f"[weekly_review] candidate digest skipped (not fatal): {exc}")
         send_telegram_message(text)
 
 

@@ -306,3 +306,21 @@ An intraday call that has not reached Target 1 is closed at the market when its 
 At the time stop a trade that is **still healthy gets 30 more minutes**, again and again, until 3 hours or until fewer than 45 minutes are left before the square-off. Healthy = the trade watch says *favoring*, or the premium is within ±5% of entry with price on the right side of VWAP and the 5-minute EMAs not against the trade. A weak trade, one the watch has told to exit, or one more than 5% down is still closed on schedule (and the 10% stoploss always applies). Settings: `INTRADAY_TIME_STOP_MIN/MAX/SHARE/EXTEND/FLAT_BAND/NEED_LEFT` in `config.py`.
 
 **Early exits are followed.** After a time stop, a momentum exit, or a stop back at cost after Target 1 (there the question is whether T2/T3 came before a 3% drop under entry: `POST_T1_LOOSE_STOP_PCT`) the bot keeps watching that option for the rest of the day (using the day high/low, so a spike between checks counts) and records whether it later reached Target 1, 2, 3 or its stop. The result goes to `journal/follow.jsonl` and into the day report under "Exited early - what happened next"; if early exits keep turning out wrong, the report recommends a longer window. The weekly review counts how often.
+
+## Candidate rules (background test, nothing live changes)
+
+After the 12 Dec weekly review the following ideas run **in the background only**. They never change an alert, an entry or an exit; they only tag trades and measure outcomes, so the next weekly review can compare live vs candidate on the same trades instead of arguing from a small sample.
+
+| Rule | What it would do |
+|---|---|
+| time_gate | no alert at or after 19:00 |
+| room_gate | no alert with under 0.4% room to the next daily level |
+| trend_against | no alert when the 15-minute trend is against the trade |
+| volume_floor | daily-trend breakouts need volume of at least 1.2x |
+| natgas_intraday | no intraday-engine alerts on Natural Gas (its daily-trend alerts stay) |
+| momexit_defer | hold on after a momentum exit when the premium is down under 7% and the trade is under 30 minutes old |
+
+* `candidate.py` holds the rules (pure functions, thresholds in `config.py`, `CANDIDATE_*`); `journal.record_trade` adds a `candidate` tag to each row and the exit rule (E1-E4), its reason and the loss at exit.
+* Every early exit (time stop, momentum exit, stop back at cost) is followed afterwards; `follow.jsonl` now also carries `held_pnl` (what holding on would have paid on the live plan, estimated without slippage), `held_vs_actual`, `exit_rule`, `exit_loss_pct` and `candidate_defer`.
+* The day report gets two or three lines; the weekly review gets a full table (`candidate_report.py`, also runnable on its own: `python candidate_report.py --journal-dir journal`). Trades up to `CANDIDATE_BUILT_ON_UNTIL` (11 Dec) are what the rules were drawn from and flatter them; only later trades are a real test.
+* Turn it off with `CANDIDATE_ENABLED = False`. Decide on promoting any rule at the weekly meeting.

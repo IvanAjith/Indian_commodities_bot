@@ -609,3 +609,18 @@ def time_stop_minutes(opened_at) -> float:
     return max(INTRADAY_TIME_STOP_MIN, min(INTRADAY_TIME_STOP_MAX, INTRADAY_TIME_STOP_SHARE * left))
 
 POST_T1_LOOSE_STOP_PCT = 3.0               # follow-up only: after a stop back at cost the option is still watched, and the report says whether T2/T3 came before a drop of this % under entry
+
+
+# --- CANDIDATE RULES (background only) -----------------------------------------------------------------------------------------------------------------
+# Changes suggested by the 12 Dec weekly review. They do NOT touch a single alert or exit: every journal row is only TAGGED with what the candidate rules
+# would have done, and every early exit is followed to see what holding on would have paid. The next weekly review compares live vs candidate on the same
+# trades. See candidate.py.
+CANDIDATE_ENABLED = True
+CANDIDATE_VERSION = "cand-v1-2026-12-12"
+CANDIDATE_LATEST_ENTRY = "19:00"           # time gate: no new alert at or after this clock time (IST)
+CANDIDATE_MIN_ROOM_PCT = 0.4               # room gate: under this much room (%) to the next daily level there is no alert
+CANDIDATE_DAILY_MIN_VOLUME = 1.2           # daily-trend breakouts need at least this volume ratio
+CANDIDATE_NO_INTRADAY_NATGAS = True        # no intraday-engine alerts on Natural Gas (its daily-trend alerts stay)
+CANDIDATE_MOMEXIT_MIN_LOSS_PCT = 7.0       # momentum exit (shallow-loss hold): only fire when the premium is down at least this much ...
+CANDIDATE_MOMEXIT_MIN_MINUTES = 30         # ... or the trade has been open at least this long
+CANDIDATE_BUILT_ON_UNTIL = "2026-12-11"    # the rules were drawn from trades up to and including this date; later trades are the real (out-of-sample) test

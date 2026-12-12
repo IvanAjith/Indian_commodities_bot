@@ -691,6 +691,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 pos.watch_health = a.health
                 if a.state == "EXIT" and prev != "EXIT":
                     pos.watch_state, pos.watch_note = "EXIT", a.exit_reason
+                    pos.watch_rule = a.rule
                     print(f"[monitor] {now:%H:%M} - trade watch: EXIT advice for {pos.symbol} {pos.strike:g} {pos.option_type}: {a.exit_reason}")
                     if config.TRADE_WATCH_AUTO_EXIT:
                         account.exit_position(pos, leg.ltp, "MOMEXIT")          # its fill message carries the reason
