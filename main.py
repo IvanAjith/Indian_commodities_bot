@@ -31,6 +31,7 @@ from telegram_notifier import (
 )
 import backtest as bt
 import gates
+import livegates
 import intraday
 import tradewatch
 import isolation
@@ -782,6 +783,28 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             print(f"[monitor] silent tracking: {r.symbol} {idea_s.option_type} (score {r.score:.1f}; "
                   f"{'no alert sent (after the cutoff, or against the day' + chr(39) + 's move)' if r.score >= config.ALERT_SCORE else 'below ' + format(config.ALERT_SCORE, '.0f')})")
 
+    def _track_blocked(idea, codes):
+        """A signal a LIVE gate stopped: paper-trade the very call that would have been alerted, silently, tagged with the gate(s). One per contract per day, and
+        one at a time per underlying. Never raises."""
+        try:
+            if not account:
+                return
+            seen = state.setdefault("blocked_tracked", set())
+            key = (idea.symbol, idea.option_type, idea.strike, idea.expiry, dt.date.today().isoformat())
+            if key in seen:
+                return
+            if any(p.shadow and p.symbol == idea.symbol and p.status != "CLOSED" and (p.context or {}).get("live_block") for p in account.shadow_positions):
+                return
+            idea.context["live_block"] = list(codes)
+            nifty_b = snap_by_symbol.get(config.BENCHMARK_SYMBOL)
+            if nifty_b is not None and getattr(nifty_b, "prev_close", 0):
+                idea.context["nifty_chg_pct"] = round((nifty_b.spot / nifty_b.prev_close - 1) * 100, 2)
+            if account.open_trade(idea, shadow=True) is not None:
+                seen.add(key)
+                print(f"[monitor] silent tracking (live gate): {idea.symbol} {idea.option_type} {fmt_strike(idea.strike)} - {', '.join(codes)}")
+        except Exception as exc:
+            print(f"[monitor] could not track a gate-blocked call (not fatal): {exc}")
+
     def _shadow_cheaper(r):
         """An over-budget signal: paper-trade it SILENTLY at the reasoned (cheaper) strike so the journal shows whether
         that strike would have worked. No Telegram message. One per underlying per day."""
@@ -1425,6 +1448,14 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 if _is_intraday(r):
                     idea.context["strategy"] = "intraday_momentum"      # labelled in the alert, tagged in the journal
                     idea.win_probability = 0.0                           # the daily-score "estimate" does not apply to it
+                live_codes = livegates.blocks(idea.context, idea.symbol, "intraday" if _is_intraday(r) else "daily_trend", now.strftime("%H:%M"))
+                if live_codes:                    # a LIVE gate (livegates.py): no alert; tracked silently and tagged so the weekly review can judge the gate
+                    tag = (r.symbol, "live gate", today.isoformat(), ",".join(live_codes), now.strftime("%H"))
+                    if tag not in state["suppressed_logged"]:
+                        state["suppressed_logged"].add(tag)
+                        print(f"[monitor] {now:%H:%M} - no {r.symbol} alert: live gate ({'; '.join(livegates.TEXT[c] for c in live_codes)}) - tracked silently.")
+                    _track_blocked(idea, live_codes)
+                    continue
                 why_not = "" if _is_intraday(r) else gates.intraday_disagreement(idea.context["intraday"], idea.option_type)
                 if why_not:
                     tag = (r.symbol, "intraday", today.isoformat(), now.strftime("%H"))

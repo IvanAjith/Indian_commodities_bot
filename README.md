@@ -324,3 +324,16 @@ After the 12 Dec weekly review the following ideas run **in the background only*
 * Every early exit (time stop, momentum exit, stop back at cost) is followed afterwards; `follow.jsonl` now also carries `held_pnl` (what holding on would have paid on the live plan, estimated without slippage), `held_vs_actual`, `exit_rule`, `exit_loss_pct` and `candidate_defer`.
 * The day report gets two or three lines; the weekly review gets a full table (`candidate_report.py`, also runnable on its own: `python candidate_report.py --journal-dir journal`). Trades up to `CANDIDATE_BUILT_ON_UNTIL` (11 Dec) are what the rules were drawn from and flatter them; only later trades are a real test.
 * Turn it off with `CANDIDATE_ENABLED = False`. Decide on promoting any rule at the weekly meeting.
+
+## Live gates (in force from the 15 Dec session)
+
+Decided at the 14 Dec weekly meeting from the 1-11 Dec journal (the three rules that helped in both weeks, plus the full-size duplicate). A signal a gate stops is **not alerted**, but it is paper-traded silently and tagged (`live_block` in the journal row), so the Friday meeting can see exactly what the gates avoided and whether blocking it was right. `livegates.py` holds the rules; thresholds and one on/off switch per gate are in `config.py` (`LIVE_GATE_*`).
+
+| Gate | Stops |
+|---|---|
+| time_gate | any entry alert at or after 19:00 (`LIVE_GATE_TIME`, `LIVE_GATE_LATEST_ENTRY`) |
+| room_gate | under 0.4% room to the next daily level, when the room is known (`LIVE_GATE_ROOM`) |
+| natgas_intraday | intraday-engine calls on Natural Gas; Natgas daily-trend alerts stay (`LIVE_GATE_NO_INTRADAY_NATGAS`) |
+| fullsize_twin | full-size CRUDEOIL / NATURALGAS alerts that have a mini twin (`LIVE_GATE_FULLSIZE_SILENT`, `LIVE_FULLSIZE_TWINS`) |
+
+Everything else from the background test (trend-against veto, daily-trend volume floor, momentum-exit hold, the held-on follow-up of early exits) keeps being recorded but changes nothing. The day report has a "Live gates" line (what was stopped and what it would have done) and the weekly review has a full table. To go back to the old behaviour, set a switch to `False`.

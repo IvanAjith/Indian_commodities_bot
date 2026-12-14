@@ -624,3 +624,14 @@ CANDIDATE_NO_INTRADAY_NATGAS = True        # no intraday-engine alerts on Natura
 CANDIDATE_MOMEXIT_MIN_LOSS_PCT = 7.0       # momentum exit (shallow-loss hold): only fire when the premium is down at least this much ...
 CANDIDATE_MOMEXIT_MIN_MINUTES = 30         # ... or the trade has been open at least this long
 CANDIDATE_BUILT_ON_UNTIL = "2026-12-11"    # the rules were drawn from trades up to and including this date; later trades are the real (out-of-sample) test
+
+# --- LIVE GATES (from the 14 Dec decision; each has its own switch) --------------------------------------------------------------------------------------
+# A signal the gates stop is NOT alerted. It is paper-traded silently and tagged (journal field "live_block"), so the weekly review can see exactly what the
+# gates avoided and whether blocking it was right. Set a switch to False to go back to the old behaviour for that gate.
+LIVE_GATE_TIME = True                      # no entry alert at or after LIVE_GATE_LATEST_ENTRY (all strategies)
+LIVE_GATE_LATEST_ENTRY = "19:00"
+LIVE_GATE_ROOM = True                      # no alert with less than LIVE_GATE_MIN_ROOM_PCT % room to the next daily level (when the room is known)
+LIVE_GATE_MIN_ROOM_PCT = 0.4
+LIVE_GATE_NO_INTRADAY_NATGAS = True        # no intraday-engine alerts on Natural Gas (its daily-trend alerts stay)
+LIVE_GATE_FULLSIZE_SILENT = True           # a full-size contract that has a mini twin is tracked silently (the mini call is the one to take)
+LIVE_FULLSIZE_TWINS = {"CRUDEOIL": "CRUDEOILM", "NATURALGAS": "NATGASMINI"}

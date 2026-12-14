@@ -51,6 +51,12 @@ def silent_reason(r) -> str:
     last = _last_alert_time()
     if r.get("variant") == "index_regime":
         return "it is a regime test: tracked silently by design, never alerted"
+    if r.get("live_block"):
+        try:
+            import livegates
+            return "a live gate stopped the alert: " + "; ".join(livegates.TEXT.get(c, c) for c in r["live_block"])
+        except Exception:
+            return "a live gate stopped the alert"
     if sc < _threshold(r):
         return f"its score {sc:.0f} was under the alert score {_threshold(r):.0f}"
     if last and (r.get("entry_clock") or "") > last:

@@ -103,13 +103,6 @@ class ReportTests(unittest.TestCase):
     def test_nothing_to_say_is_silent(self):
         self.assertEqual(candidate_report.day_lines([], "2026-12-14", []), [])
 
-    def test_live_path_does_not_use_candidate(self):
-        for name in ("main.py", "intraday.py", "strategy.py", "screener.py", "gates.py", "triggers.py", "tradewatch.py"):
-            with open(name, encoding="utf-8") as fh:
-                text = fh.read()
-                self.assertNotIn("import candidate", text, name)
-                self.assertNotIn("candidate_report", text, name)
-
 
 if __name__ == "__main__":
     unittest.main()

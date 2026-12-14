@@ -129,9 +129,30 @@ def momexit_check(follow):
     return lines
 
 
+def live_gate_lines(rows):
+    """What the LIVE gates stopped (silent, tagged `live_block`): the money and Target-1 hits we avoided. A negative P&L here means the gates helped."""
+    blocked = [r for r in rows if r.get("live_block")]
+    if not blocked:
+        return ["- no signal has been stopped by a live gate yet"]
+    lines = [f"- stopped and tracked silently: {_cell(blocked)}  (if this P&L is negative, the gates saved that much)"]
+    by = {}
+    for r in blocked:
+        for code in r["live_block"]:
+            by.setdefault(code, []).append(r)
+    for code, rs in sorted(by.items()):
+        try:
+            import livegates
+            name = livegates.TEXT.get(code, code)
+        except Exception:
+            name = code
+        lines.append(f"  - {name}: {_cell(rs)}")
+    return lines
+
+
 def full_lines(rows, follow):
     out = [f"Candidate rules {config.CANDIDATE_VERSION} - running in the background, nothing here was applied to the live alerts."]
-    out += ["", "### Live vs candidate (alerted calls)"] + live_vs_candidate(rows)
+    out += ["", "### Live gates (in force since 14 Dec): what they stopped"] + live_gate_lines(rows)
+    out += ["", "### Live vs candidate (alerted calls; the candidate rules are the older background test)"] + live_vs_candidate(rows)
     out += ["", "### Does the pattern hold on every signal, alerted or silent?"] + pattern_check(rows)
     out += ["", "### Momentum exits: what holding on would have paid"] + momexit_check(follow)
     out += ["", "_Small samples move a lot. The test that counts is the part AFTER the rules were drawn up; the earlier part flatters them because they were built from it._"]
@@ -141,10 +162,16 @@ def full_lines(rows, follow):
 def day_lines(rows, day, follow):
     """Two or three Telegram lines for the day report ([] when there is nothing to say)."""
     today = [r for r in rows if r.get("date") == day and r.get("alerted")]
+    gated = [r for r in rows if r.get("date") == day and r.get("live_block")]
     fol = [d for d in follow if d.get("date") == day and d.get("held_pnl") is not None and d.get("exit_level") == "MOMEXIT"]
+    lines = []
+    if gated:
+        lines += ["\n\U0001F6A7 <b>Live gates</b> <i>(signals stopped and tracked silently)</i>",
+                  f"  • {len(gated)} stopped today: {sum(1 for r in gated if r.get('t1_reached'))} would have reached Target 1, {_money(_pnl(gated))} "
+                  f"({'the gates saved ' + _money(-_pnl(gated)) if _pnl(gated) < 0 else 'the gates cost ' + _money(_pnl(gated))})"]
     if not today and not fol:
-        return []
-    lines = ["\n\U0001F9EA <b>Candidate rules</b> <i>(background only - nothing changed live)</i>"]
+        return lines
+    lines += ["\n\U0001F9EA <b>Candidate rules</b> <i>(background only - nothing changed live)</i>"]
     if today:
         kept = [r for r in today if not candidate.blocked_by(r)]
         blocked = [r for r in today if candidate.blocked_by(r)]
