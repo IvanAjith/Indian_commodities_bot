@@ -121,6 +121,28 @@ def journal_label(t):
         return t
 
 
+def _gate_blocked(r) -> list:
+    """The live gates (livegates.py) that this row would break - used so a tuning idea never counts calls the gates stop on purpose."""
+    try:
+        import livegates
+        return livegates.blocks({"score_parts": r.get("score_parts")}, r.get("symbol", ""), r.get("strategy", ""), r.get("entry_clock") or "00:00")
+    except Exception:
+        return []
+
+
+def tidy_silent(rows):
+    """Silent rows as ONE row per strike per day (the journal logs the same strike several times - a regime test and a score test, say - which inflates every
+    count), without the full-size twins (the same call as the mini at 10x the size, which swamps the rupee totals). A real score test is kept in preference
+    to a regime test. Returns (rows, number_of_twins_left_out, number_of_duplicates_merged)."""
+    twins = [r for r in rows if r.get("symbol") in getattr(config, "LIVE_FULLSIZE_TWINS", {})]
+    rest = [r for r in rows if r not in twins]
+    best = {}
+    for r in sorted(rest, key=lambda r: (r.get("variant") == "index_regime", r.get("entry_clock") or "")):
+        best.setdefault((r.get("date"), r.get("symbol"), r.get("option_type"), r.get("strike")), r)
+    out = [r for r in rest if best.get((r.get("date"), r.get("symbol"), r.get("option_type"), r.get("strike"))) is r]
+    return out, len(twins), len(rest) - len(out)
+
+
 def _stats(rows):
     return {"n": len(rows), "t1": sum(1 for r in rows if r.get("t1_reached")), "all": sum(1 for r in rows if r.get("outcome") == "ALL_TARGETS"),
             "pnl": round(sum(r.get("a_pnl") or 0.0 for r in rows), 2)}
@@ -134,18 +156,20 @@ def recommendations(rows, follow=None) -> list:
     """[(code, text, evidence_n)] - what these rows suggest tuning. Small samples are labelled as such by the caller."""
     recs = []
     alerted = [r for r in rows if r.get("alerted")]
-    silent = [r for r in rows if not r.get("alerted") and r.get("variant") != "index_regime"]
+    silent_all, _tw, _dup = tidy_silent([r for r in rows if not r.get("alerted")])
+    silent = [r for r in silent_all if r.get("variant") != "index_regime"]
     last = _last_alert_time()
 
-    near = [r for r in silent if _threshold(r) - 10 <= (r.get("score") or 0) < _threshold(r)]
+    # an idea only counts calls an alert could really have been sent for: not the ones the live gates stop on purpose
+    near = [r for r in silent if _threshold(r) - 10 <= (r.get("score") or 0) < _threshold(r) and not _gate_blocked(r)]
     w = sum(1 for r in near if r.get("t1_reached"))
-    if w >= 2 and w > len(near) - w:
+    if len(near) >= 3 and w >= 2 and w > len(near) - w and sum(r.get("a_pnl") or 0 for r in near) > 0:
         recs.append(("LOWER_ALERT_SCORE", f"Silent calls scoring just under the alert score did well ({w} of {len(near)} reached Target 1): consider lowering "
                      f"the alert score by about 5 points, and check on the week's data that the extra calls also win.", len(near)))
 
     late = [r for r in silent if last and (r.get("entry_clock") or "") > last and (r.get("score") or 0) >= _threshold(r)]
     lw = sum(1 for r in late if r.get("t1_reached"))
-    if lw >= 2 and lw > len(late) - lw:
+    if lw >= 2 and lw > len(late) - lw and not getattr(config, "LIVE_GATE_TIME", False):      # (with the 19:00 gate on, a later cut-off is a Friday decision)
         recs.append(("LATER_CUTOFF", f"Calls after the last-alert time ({last}) kept working ({lw} of {len(late)} reached Target 1): consider allowing "
                      f"new alerts a little later.", len(late)))
 
@@ -166,15 +190,16 @@ def recommendations(rows, follow=None) -> list:
                          f"{journal.RISK_FACTORS[c][1]}", k))
             break
 
-    reg = [r for r in rows if r.get("variant") == "index_regime"]
+    reg = [r for r in tidy_silent([r for r in rows if r.get("variant") == "index_regime" and not r.get("alerted")])[0] if not _gate_blocked(r)]
     sr = _stats(reg)
     first_alert = min((r.get("entry_clock") or "99:99" for r in alerted), default=None)
-    if sr["t1"] >= 2 and (not alerted or sr["t1"] / sr["n"] > _stats(alerted)["t1"] / max(len(alerted), 1)):
+    if sr["n"] >= 3 and sr["t1"] >= 2 and sr["pnl"] > 0 and (not alerted or sr["t1"] / sr["n"] > _stats(alerted)["t1"] / max(len(alerted), 1)):
         early = [r for r in reg if r.get("t1_reached") and first_alert and (r.get("entry_clock") or "") < first_alert]
         recs.append(("REGIME_TO_ALERT", f"The silent regime-test calls reached Target 1 in {sr['t1']} of {sr['n']} ({_money(sr['pnl'])})"
                      + (f", and {len(early)} of them entered before the first alert ({first_alert})" if early else "")
                      + ": consider turning the regime signal into a real alert for the two intraday names, behind the same quality checks "
                        "(they see a trend day earlier than the intraday triggers do).", sr["n"]))
+    silent = [r for r in silent if not _gate_blocked(r)]
     sa, ss = _stats(alerted), _stats(silent)
     if sa["n"] >= 3 and ss["n"] >= 3 and ss["t1"] / ss["n"] > sa["t1"] / sa["n"] + 0.25:
         recs.append(("FILTERS_TOO_STRICT", f"Silent calls reached Target 1 more often ({ss['t1']} of {ss['n']}) than alerted ones ({sa['t1']} of {sa['n']}): "
@@ -228,11 +253,15 @@ def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
     if not today:
         return title + "\nNo closed trades yet, so nothing to learn from."
     alerted = [r for r in today if r.get("alerted")]
-    silent = [r for r in today if not r.get("alerted")]
+    silent, n_twins, n_dups = tidy_silent([r for r in today if not r.get("alerted")])
     sa, ss = _stats(alerted), _stats(silent)
     lines = [title,
              f"Alerted calls: {sa['n']} - {sa['t1']} reached Target 1, {sa['all']} hit all targets, {_money(sa['pnl'])}.",
              f"Silent calls: {ss['n']} - {ss['t1']} reached Target 1, {ss['all']} hit all targets, {_money(ss['pnl'])} (learning only)."]
+    if n_twins or n_dups:
+        lines.append(f"<i>Each strike is counted once"
+                     + (f" ({n_dups} duplicate row{'s' if n_dups != 1 else ''} merged)" if n_dups else "")
+                     + (f"; {n_twins} full-size twin row{'s' if n_twins != 1 else ''} left out - the same calls as the mini at 10x the size" if n_twins else "") + ".</i>")
 
     sw = [r for r in silent if r.get("t1_reached")]
     lines.append(f"\n\U0001F507 <b>Silent calls that reached targets: {len(sw)} of {len(silent)}</b>")
@@ -264,8 +293,21 @@ def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
         lines += [f"  • {_follow_line(d)}" for d in follow]
     lines.append("\n\U0001F4A1 <b>What we learn</b>")
     learned = []
-    if sw and not [r for r in alerted if r.get("t1_reached")]:
+    if not alerted:
+        stopped = [r for r in silent if r.get("live_block")]
+        under = [r for r in silent if not r.get("live_block") and r.get("variant") != "index_regime" and (r.get("score") or 0) < _threshold(r)]
+        regs_n = [r for r in silent if not r.get("live_block") and r.get("variant") == "index_regime"]
+        learned.append(f"no alert was sent today. Silent calls: {len(silent)} = {len(stopped)} stopped by a live gate + {len(under)} under the alert score "
+                       f"+ {len(regs_n)} regime test(s)" + (f" + {len(silent) - len(stopped) - len(under) - len(regs_n)} other" if len(silent) - len(stopped) - len(under) - len(regs_n) else ""))
+    elif sw and not [r for r in alerted if r.get("t1_reached")]:
         learned.append("only silent calls worked today - the alerts missed the day's real movers")
+    after_gate = [r for r in sw if "time_gate" in _gate_blocked(r)]
+    if after_gate and getattr(config, "LIVE_GATE_TIME", False):
+        before = [r for r in sw if r not in after_gate]
+        learned.append(f"{len(after_gate)} of the {len(sw)} silent winners entered after the {config.LIVE_GATE_LATEST_ENTRY} cut-off ("
+                       f"{_money(sum(r.get('a_pnl') or 0 for r in after_gate))}; the other {len(before)}: {_money(sum(r.get('a_pnl') or 0 for r in before))}) - "
+                       f"on the silent calls entered after the cut-off, {sum(1 for r in silent if 'time_gate' in _gate_blocked(r) and r.get('t1_reached'))} of "
+                       f"{sum(1 for r in silent if 'time_gate' in _gate_blocked(r))} reached Target 1")
     if sw:
         c = {}
         for r in sw:
@@ -274,7 +316,7 @@ def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
         top = [f"{_good_text(g)} ({k})" for g, k in sorted(c.items(), key=lambda kv: -kv[1])[:2]]
         if top:
             learned.append("silent winners had in common: " + ", ".join(top))
-    regs = [r for r in silent if r.get("variant") == "index_regime"]
+    regs = [r for r in tidy_silent([r for r in today if not r.get("alerted") and r.get("variant") == "index_regime"])[0]]
     if regs:
         learned.append(f"regime tests (a bullish/bearish day read, never alerted): {sum(1 for r in regs if r.get('t1_reached'))} of {len(regs)} reached Target 1, "
                        f"{_money(sum(r.get('a_pnl') or 0 for r in regs))} - compare with the alerted calls above")
