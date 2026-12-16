@@ -18,9 +18,9 @@ Only out-of-sample days (after the candidate was proposed, clean data, live volu
 
 ### continuation_bonus_6 - continuation profile bonus: +6 for a 2%+ move in the trade's direction with agreeing OI and a trend not stretched; the live rules apply none (proposed 2026-11-26)
 - In-sample (shaped by these days, do not trust): live 0 alerts, 0 wins, 0 reached T1, ₹0; with the rule 0 alerts, 0 wins, 0 reached T1, ₹0.
-- **Out-of-sample:** live 5 alerts, 4 wins, 4 reached T1, +₹18,387; with the rule 6 alerts, 5 wins, 5 reached T1, +₹20,210.
-- Trade-off out-of-sample: drops 0 winner(s), avoids 0 loser(s), adds 1 winner(s) and 0 loser(s).
-- Verdict: **too early** (6 out-of-sample alerts; need about 30).
+- **Out-of-sample:** live 5 alerts, 4 wins, 4 reached T1, +₹18,387; with the rule 8 alerts, 7 wins, 7 reached T1, +₹31,654.
+- Trade-off out-of-sample: drops 0 winner(s), avoids 0 loser(s), adds 3 winner(s) and 0 loser(s).
+- Verdict: **too early** (8 out-of-sample alerts; need about 30).
 
 ### oi_must_agree - no alert unless open interest agrees with the trade (stocks) (proposed 2026-11-26)
 - In-sample (shaped by these days, do not trust): live 0 alerts, 0 wins, 0 reached T1, ₹0; with the rule 0 alerts, 0 wins, 0 reached T1, ₹0.
@@ -54,9 +54,9 @@ Only out-of-sample days (after the candidate was proposed, clean data, live volu
 
 ### continuation_late_day - a continuation bonus (+8) counts only once the session's direction is established (entry 2 hours or more after the commodity day starts); the live rules apply none (proposed 2026-11-27)
 - In-sample (shaped by these days, do not trust): live 0 alerts, 0 wins, 0 reached T1, ₹0; with the rule 0 alerts, 0 wins, 0 reached T1, ₹0.
-- **Out-of-sample:** live 5 alerts, 4 wins, 4 reached T1, +₹18,387; with the rule 6 alerts, 5 wins, 5 reached T1, +₹20,210.
-- Trade-off out-of-sample: drops 0 winner(s), avoids 0 loser(s), adds 1 winner(s) and 0 loser(s).
-- Verdict: **too early** (6 out-of-sample alerts; need about 30).
+- **Out-of-sample:** live 5 alerts, 4 wins, 4 reached T1, +₹18,387; with the rule 8 alerts, 7 wins, 7 reached T1, +₹31,654.
+- Trade-off out-of-sample: drops 0 winner(s), avoids 0 loser(s), adds 3 winner(s) and 0 loser(s).
+- Verdict: **too early** (8 out-of-sample alerts; need about 30).
 
 ### room_to_level_1pct - no alert unless there is at least 1% of room to the next support (put) / resistance (call) - the next level from the 20-day high/low, previous day high/low, pivots and round numbers; rows without levels pass (proposed 2026-11-27)
 - In-sample (shaped by these days, do not trust): live 0 alerts, 0 wins, 0 reached T1, ₹0; with the rule 0 alerts, 0 wins, 0 reached T1, ₹0.
