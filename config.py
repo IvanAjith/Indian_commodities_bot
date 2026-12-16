@@ -635,3 +635,4 @@ LIVE_GATE_MIN_ROOM_PCT = 0.4
 LIVE_GATE_NO_INTRADAY_NATGAS = True        # no intraday-engine alerts on Natural Gas (its daily-trend alerts stay)
 LIVE_GATE_FULLSIZE_SILENT = True           # a full-size contract that has a mini twin is tracked silently (the mini call is the one to take)
 LIVE_FULLSIZE_TWINS = {"CRUDEOIL": "CRUDEOILM", "NATURALGAS": "NATGASMINI"}
+LIVE_FULLSIZE_SCALE = {"CRUDEOIL": 0.1, "NATURALGAS": 0.2}      # full-size P&L x this = the mini twin's size (CRUDEOILM 10 vs 100 units a lot; NATGASMINI 250 vs 1250), for reports

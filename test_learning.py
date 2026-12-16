@@ -28,7 +28,7 @@ class LearningTests(unittest.TestCase):
 
     def test_each_strike_counts_once_and_full_size_twins_are_left_out(self):
         rows = [row(alerted=False, variant="index_regime", entry_clock="21:35", strike=7000.0, a_pnl=400.0),
-                row(alerted=False, entry_clock="21:36", strike=7000.0, score=67, a_pnl=400.0),                 # same strike again: merged
+                row(alerted=False, entry_clock="21:36", strike=7000.0, score=67, a_pnl=400.0),                 # same signal again: merged
                 row(alerted=False, symbol="CRUDEOIL", entry_clock="21:35", strike=7000.0, a_pnl=6000.0)]        # full-size twin: left out
         silent, twins, dups = learning.tidy_silent(rows)
         self.assertEqual((len(silent), twins, dups), (1, 1, 1))
@@ -37,6 +37,16 @@ class LearningTests(unittest.TestCase):
         self.assertIn("Silent calls: 1 -", t)
         self.assertNotIn("6,000", t)
         self.assertIn("full-size twin", t)
+
+    def test_separate_trades_on_one_strike_are_not_merged_and_unpaired_full_size_is_scaled(self):
+        rows = [row(alerted=False, variant="index_regime", entry_clock="15:35", strike=365.0, a_pnl=500.0),
+                row(alerted=False, entry_clock="18:47", strike=365.0, a_pnl=450.0),
+                row(alerted=False, variant="index_regime", entry_clock="19:52", strike=365.0, a_pnl=-900.0, t1_reached=False),       # a loser on the same strike stays visible
+                row(alerted=False, symbol="CRUDEOIL", entry_clock="21:40", strike=7150.0, a_pnl=4000.0)]                                # no mini twin: kept, at mini size
+        silent, twins, dups = learning.tidy_silent(rows)
+        self.assertEqual((len(silent), twins, dups), (4, 0, 0))
+        self.assertAlmostEqual(sum(r["a_pnl"] for r in silent), 500 + 450 - 900 + 400, places=1)
+        self.assertTrue(any(r.get("scaled_from_full_size") for r in silent))
 
     def test_tuning_ideas_ignore_calls_the_live_gates_stop_and_unprofitable_ideas(self):
         # three near-miss silent calls that all reached T1 - but they entered after 19:00, which the live gate stops on purpose

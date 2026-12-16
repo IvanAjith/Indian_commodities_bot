@@ -130,17 +130,49 @@ def _gate_blocked(r) -> list:
         return []
 
 
+def _minutes(clock):
+    try:
+        h, m = str(clock).split(":")[:2]
+        return int(h) * 60 + int(m)
+    except Exception:
+        return None
+
+
 def tidy_silent(rows):
-    """Silent rows as ONE row per strike per day (the journal logs the same strike several times - a regime test and a score test, say - which inflates every
-    count), without the full-size twins (the same call as the mini at 10x the size, which swamps the rupee totals). A real score test is kept in preference
-    to a regime test. Returns (rows, number_of_twins_left_out, number_of_duplicates_merged)."""
-    twins = [r for r in rows if r.get("symbol") in getattr(config, "LIVE_FULLSIZE_TWINS", {})]
-    rest = [r for r in rows if r not in twins]
-    best = {}
-    for r in sorted(rest, key=lambda r: (r.get("variant") == "index_regime", r.get("entry_clock") or "")):
-        best.setdefault((r.get("date"), r.get("symbol"), r.get("option_type"), r.get("strike")), r)
-    out = [r for r in rest if best.get((r.get("date"), r.get("symbol"), r.get("option_type"), r.get("strike"))) is r]
-    return out, len(twins), len(rest) - len(out)
+    """Silent rows without double counting, WITHOUT hiding trades:
+      * the same strike logged twice for the same signal (a regime test and a score test in the same minute) counts once - the real score test is kept;
+        separate trades on one strike at different times (e.g. 15:35, 18:47 and 19:52) all stay;
+      * a full-size row (CRUDEOIL, NATURALGAS) whose mini twin was logged within 5 minutes is the same call at 10x the size: left out;
+        a full-size row with no mini twin stays, scaled to the mini's size so the rupees are comparable (config.LIVE_FULLSIZE_SCALE).
+    Returns (rows, twins_left_out, duplicates_merged)."""
+    twins_map = getattr(config, "LIVE_FULLSIZE_TWINS", {})
+    scale = getattr(config, "LIVE_FULLSIZE_SCALE", {})
+
+    def has_mini(r):
+        mini = twins_map.get(r.get("symbol"))
+        return any(o.get("symbol") == mini and o.get("date") == r.get("date") and o.get("option_type") == r.get("option_type") and o.get("strike") == r.get("strike")
+                   and abs((_minutes(o.get("entry_clock")) or 0) - (_minutes(r.get("entry_clock")) or 0)) <= 5 for o in rows)
+
+    kept, n_twins = [], 0
+    for r in rows:
+        if r.get("symbol") in twins_map:
+            if has_mini(r):
+                n_twins += 1
+                continue
+            r = dict(r, a_pnl=round((r.get("a_pnl") or 0.0) * scale.get(r["symbol"], 1.0), 2), scaled_from_full_size=True)
+        kept.append(r)
+    out, dups = [], 0
+    for r in sorted(kept, key=lambda r: (r.get("date") or "", r.get("symbol") or "", r.get("option_type") or "", r.get("strike") or 0, _minutes(r.get("entry_clock")) or 0)):
+        last = out[-1] if out else None
+        same = (last and (last.get("date"), last.get("symbol"), last.get("option_type"), last.get("strike")) == (r.get("date"), r.get("symbol"), r.get("option_type"), r.get("strike"))
+                and abs((_minutes(last.get("entry_clock")) or 0) - (_minutes(r.get("entry_clock")) or 0)) <= 2)
+        if same:
+            dups += 1
+            if last.get("variant") == "index_regime" and r.get("variant") != "index_regime":
+                out[-1] = r                       # keep the real score test, not the regime test logged in the same minute
+            continue
+        out.append(r)
+    return sorted(out, key=lambda r: (r.get("date") or "", _minutes(r.get("entry_clock")) or 0)), n_twins, dups
 
 
 def _stats(rows):
@@ -261,7 +293,9 @@ def daily_report(rows, day: str, final: bool = True, follow=None) -> str:
     if n_twins or n_dups:
         lines.append(f"<i>Each strike is counted once"
                      + (f" ({n_dups} duplicate row{'s' if n_dups != 1 else ''} merged)" if n_dups else "")
-                     + (f"; {n_twins} full-size twin row{'s' if n_twins != 1 else ''} left out - the same calls as the mini at 10x the size" if n_twins else "") + ".</i>")
+                     + (f"; {n_twins} full-size twin row{'s' if n_twins != 1 else ''} left out - the same calls as the mini at 10x the size" if n_twins else "")
+                     + (f"; {sum(1 for r in silent if r.get('scaled_from_full_size'))} full-size call(s) with no mini twin shown at mini size"
+                        if any(r.get('scaled_from_full_size') for r in silent) else "") + ".</i>")
 
     sw = [r for r in silent if r.get("t1_reached")]
     lines.append(f"\n\U0001F507 <b>Silent calls that reached targets: {len(sw)} of {len(silent)}</b>")
