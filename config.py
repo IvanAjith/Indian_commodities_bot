@@ -636,3 +636,18 @@ LIVE_GATE_NO_INTRADAY_NATGAS = True        # no intraday-engine alerts on Natura
 LIVE_GATE_FULLSIZE_SILENT = True           # a full-size contract that has a mini twin is tracked silently (the mini call is the one to take)
 LIVE_FULLSIZE_TWINS = {"CRUDEOIL": "CRUDEOILM", "NATURALGAS": "NATGASMINI"}
 LIVE_FULLSIZE_SCALE = {"CRUDEOIL": 0.1, "NATURALGAS": 0.2}      # full-size P&L x this = the mini twin's size (CRUDEOILM 10 vs 100 units a lot; NATGASMINI 250 vs 1250), for reports
+
+# --- CONFIRMATION SCORE (score v2) ------------------------------------------------------------------------------------------------------------------------
+# The daily-trend score (momentum 40% / volume 20% / open interest 30% / IV 10%) ranked winners no better than chance on 1-16 Dec (AUC 0.56). What the
+# winners did have in common is how hard the market was ALREADY trending in the trade's direction right now - five things the score never looked at
+# (see confirm.py). Each confirmation moves the score; the bonus is added to the daily-trend score only.
+SCORE_CONFIRM_RECORD = True        # compute and journal the confirmations and the v2 score for every daily-trend signal (changes nothing live)
+SCORE_CONFIRM_LIVE = False         # True = the alert decision uses score + bonus (flip this at the Friday meeting, or earlier on your word)
+CONFIRM_POINTS_EACH = 1.6          # points per confirmation above/below CONFIRM_NEUTRAL (2 of 5)
+CONFIRM_NEUTRAL = 2
+CONFIRM_MAX_BONUS, CONFIRM_MIN_BONUS = 5.0, -4.0
+CONFIRM_MIN_EMA_GAP_15M = 0.20     # % - the 15-minute EMA9 is at least this far beyond EMA20 in the trade's direction
+CONFIRM_MIN_VWAP_DIST = 0.75       # % - price is at least this far beyond VWAP in the trade's direction
+CONFIRM_MIN_DAY_MOVE = 1.40        # % - the day's move so far, in the trade's direction
+CONFIRM_MIN_RANGE_POS = 0.80       # price sits in the top (call) / bottom (put) fifth of today's range
+CONFIRM_BUILT_ON_UNTIL = "2026-12-16"      # the confirmation score was drawn from trades up to this date; later trades are its real test

@@ -30,6 +30,7 @@ from telegram_notifier import (
     format_watchlist_message, format_watch_message, format_recovery_message, format_exit_advisory, commands_help_text, format_eod_check_message, format_handover_message, format_t1_message, format_trades_summary, format_plan_check, format_trade_ledger, fmt_strike, money as money_s,
 )
 import backtest as bt
+import confirm
 import gates
 import livegates
 import intraday
@@ -598,6 +599,25 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             ctx_i = None
         intraday_cache[symbol] = (time.time(), ctx_i)
         return ctx_i
+
+    def _confirm_bonus(r) -> float:
+        """CONFIRMATION SCORE (confirm.py) for a daily-trend signal: records the confirmations and the v2 score in r.parts (so they reach the journal) and
+        returns the bonus. Never raises; 0 when the 15-minute picture is missing."""
+        try:
+            if r.bias not in ("BULLISH", "BEARISH"):
+                return 0.0
+            ev = confirm.evaluate(r.bias == "BULLISH", _intraday_context(r.symbol), r.trend)
+            if not ev["known"]:
+                return 0.0
+            r.parts["confirm"] = ev["count"]
+            r.parts["confirm_flags"] = [k for k, v in ev["flags"].items() if v]
+            r.parts["confirm_bonus"] = ev["bonus"]
+            r.parts["score_v1"] = r.score
+            r.parts["score_v2"] = round(r.score + ev["bonus"], 1)
+            return float(ev["bonus"])
+        except Exception as exc:
+            print(f"[monitor] confirmation score skipped for {getattr(r, 'symbol', '?')} (not fatal): {exc}")
+            return 0.0
 
     def _against_day_move(r) -> bool:
         """True if the stock/index is moving AGAINST this trade today by more than BLOCK_AGAINST_DAY_MOVE_PCT (a call while it is
@@ -1370,6 +1390,13 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             new_ideas = []
             after_cutoff = bool(config.NO_ALERTS_AFTER) and now.strftime("%H:%M") >= config.NO_ALERTS_AFTER
             for r in ranked:                      # best score first
+                bonus_r = _confirm_bonus(r) if (config.SCORE_CONFIRM_RECORD and not _is_intraday(r)) else 0.0
+                if bonus_r and not _is_intraday(r) and (r.score < config.ALERT_SCORE) != (r.score + bonus_r < config.ALERT_SCORE):
+                    print(f"[monitor] {now:%H:%M} - score v2 for {r.symbol}: {r.score:.1f} + {bonus_r:+.1f} (confirmations {r.parts.get('confirm')}/5) = "
+                          f"{r.score + bonus_r:.1f} - {'it WOULD alert' if r.score + bonus_r >= config.ALERT_SCORE else 'it would NOT alert'}"
+                          f"{'' if config.SCORE_CONFIRM_LIVE else ' (shadow: not applied)'}.")
+                if config.SCORE_CONFIRM_LIVE and bonus_r:
+                    r.score = round(r.score + bonus_r, 1)                      # the alert decision (and the alert text) use score v2; score_v1 stays in the journal
                 if r.score < (config.INTRADAY_ALERT_SCORE if _is_intraday(r) else config.ALERT_SCORE) or after_cutoff:
                     _track_silently(r)            # below the alert score, or too late in the day: no alert,
                     continue                      # paper-traded quietly for the journal only

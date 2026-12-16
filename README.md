@@ -337,3 +337,12 @@ Decided at the 14 Dec weekly meeting from the 1-11 Dec journal (the three rules 
 | fullsize_twin | full-size CRUDEOIL / NATURALGAS alerts that have a mini twin (`LIVE_GATE_FULLSIZE_SILENT`, `LIVE_FULLSIZE_TWINS`) |
 
 Everything else from the background test (trend-against veto, daily-trend volume floor, momentum-exit hold, the held-on follow-up of early exits) keeps being recorded but changes nothing. The day report has a "Live gates" line (what was stopped and what it would have done) and the weekly review has a full table. To go back to the old behaviour, set a switch to `False`.
+
+## Score v2 (confirmation bonus)
+
+The daily-trend score (momentum 40%, volume 20%, open interest 30%, IV 10%) did not separate winners from losers on the 1-16 Dec journal (AUC about 0.56). Five yes/no checks of how hard the market is trending in the trade's direction did (about 0.84, in-sample): 15-minute trend agrees, 15-minute EMA gap is strong, price is beyond VWAP, the day move is strong in the trade's direction, and price is near the day's extreme.
+
+`confirm.py` turns the count into a bonus of `CONFIRM_POINTS_EACH * (count - CONFIRM_NEUTRAL)`, clamped to [`CONFIRM_MIN_BONUS`, `CONFIRM_MAX_BONUS`]. It applies to daily-trend calls only. The alert score of 70 is unchanged.
+
+- **Shadow by default:** `SCORE_CONFIRM_LIVE = False`. The bonus is recorded in `score_parts` (`score_v1`, `score_v2`, `confirm`, `confirm_flags`) and the day report says which silent calls it would have lifted to the alert score.
+- **Go live:** set `SCORE_CONFIRM_LIVE = True`. Judge it at the Friday meeting on trades after `CONFIRM_BUILT_ON_UNTIL`.

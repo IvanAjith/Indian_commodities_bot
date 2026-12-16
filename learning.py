@@ -58,7 +58,14 @@ def silent_reason(r) -> str:
         except Exception:
             return "a live gate stopped the alert"
     if sc < _threshold(r):
-        return f"its score {sc:.0f} was under the alert score {_threshold(r):.0f}"
+        try:
+            import confirm
+            v2 = confirm.row_v2(r)
+        except Exception:
+            v2 = None
+        extra = (f" - with the confirmation bonus ({v2[1]} of 5 intraday confirmations) it would have scored {v2[0]:.0f}"
+                 if v2 and v2[0] >= _threshold(r) else "")
+        return f"its score {sc:.0f} was under the alert score {_threshold(r):.0f}{extra}"
     if last and (r.get("entry_clock") or "") > last:
         return f"it came after the last new-alert time ({last})"
     return "a gate blocked it (budget, liquidity, one open call per commodity or the repeat rules)"

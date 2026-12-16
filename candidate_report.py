@@ -13,7 +13,9 @@ import json
 import os
 
 import candidate
+import confirm
 import config
+import livegates
 
 
 def _load(path):
@@ -33,6 +35,10 @@ def _load(path):
 
 def load_journal(journal_dir):
     return _load(os.path.join(journal_dir, "trades.jsonl")), _load(os.path.join(journal_dir, "follow.jsonl"))
+
+
+def _n(r):
+    return f"{r.get('symbol')} {r.get('strike'):g} {r.get('option_type')} ({r.get('entry_clock')})"
 
 
 def _money(x):
@@ -129,6 +135,53 @@ def momexit_check(follow):
     return lines
 
 
+def _auc(pairs):
+    pos = [s for s, l in pairs if l]
+    neg = [s for s, l in pairs if not l]
+    if not pos or not neg:
+        return None
+    return sum((p > n) + 0.5 * (p == n) for p in pos for n in neg) / (len(pos) * len(neg))
+
+
+def v2_sets(rows):
+    """Daily-trend engine signals scored with the confirmation bonus (score v2): [(row, v1, v2, count, passes_gates)]. Works on stored rows, so history is re-scored."""
+    import learning
+    out = []
+    for r in learning.tidy_silent(rows)[0]:
+        res = confirm.row_v2(r)
+        if res is None:
+            continue
+        gates = livegates.blocks({"score_parts": r.get("score_parts")}, r.get("symbol", ""), r.get("strategy", ""), r.get("entry_clock") or "00:00")
+        out.append((r, r["score"], res[0], res[1], not gates))
+    return out
+
+
+def v2_lines(rows):
+    """Score v1 (today's) vs score v2 (with the confirmation bonus) on the daily-trend engine, by period: the alert sets (after the live gates) and the ranking."""
+    sets = v2_sets(rows)
+    if not sets:
+        return ["- no daily-trend signals with a 15-minute picture yet"]
+    thr = config.ALERT_SCORE
+    lines = []
+    cut = config.CONFIRM_BUILT_ON_UNTIL
+    for label, part in ((f"up to {cut} (the bonus was drawn from these - flattering)", [s for s in sets if s[0].get("date", "") <= cut]),
+                        (f"AFTER {cut} (the real test)", [s for s in sets if s[0].get("date", "") > cut])):
+        lines.append(f"- **{label}**: {len(part)} daily-trend signals")
+        if not part:
+            continue
+        a1 = [s[0] for s in part if s[1] >= thr and s[4]]
+        a2 = [s[0] for s in part if s[2] >= thr and s[4]]
+        new = [s[0] for s in part if s[2] >= thr > s[1] and s[4]]
+        drop = [s[0] for s in part if s[1] >= thr > s[2] and s[4]]
+        lines.append(f"  - alerts with today's score (after the live gates): {_cell(a1)}")
+        lines.append(f"  - alerts with score v2: {_cell(a2)}")
+        lines.append(f"  - newly alerted by v2: {_cell(new)}; dropped by v2: {_cell(drop)}")
+        a, b = _auc([(s[1], bool(s[0].get("t1_reached"))) for s in part]), _auc([(s[2], bool(s[0].get("t1_reached"))) for s in part])
+        if a is not None:
+            lines.append(f"  - how well the score ranks Target-1 winners (0.5 = chance, 1 = perfect): today's {a:.2f}, v2 {b:.2f}")
+    return lines
+
+
 def live_gate_lines(rows):
     """What the LIVE gates stopped (silent, tagged `live_block`): the money and Target-1 hits we avoided. A negative P&L here means the gates helped."""
     blocked = [r for r in rows if r.get("live_block")]
@@ -152,6 +205,7 @@ def live_gate_lines(rows):
 def full_lines(rows, follow):
     out = [f"Candidate rules {config.CANDIDATE_VERSION} - running in the background, nothing here was applied to the live alerts."]
     out += ["", "### Live gates (in force since 14 Dec): what they stopped"] + live_gate_lines(rows)
+    out += ["", f"### Score v2 (confirmation bonus) - {'LIVE' if config.SCORE_CONFIRM_LIVE else 'shadow, not applied'}"] + v2_lines(rows)
     out += ["", "### Live vs candidate (alerted calls; the candidate rules are the older background test)"] + live_vs_candidate(rows)
     out += ["", "### Does the pattern hold on every signal, alerted or silent?"] + pattern_check(rows)
     out += ["", "### Momentum exits: what holding on would have paid"] + momexit_check(follow)
@@ -169,6 +223,18 @@ def day_lines(rows, day, follow):
         lines += ["\n\U0001F6A7 <b>Live gates</b> <i>(signals stopped and tracked silently)</i>",
                   f"  • {len(gated)} stopped today: {sum(1 for r in gated if r.get('t1_reached'))} would have reached Target 1, {_money(_pnl(gated))} "
                   f"({'the gates saved ' + _money(-_pnl(gated)) if _pnl(gated) < 0 else 'the gates cost ' + _money(_pnl(gated))})"]
+    try:
+        sets = [s for s in v2_sets([r for r in rows if r.get("date") == day]) if s[4]]
+        new = [s for s in sets if s[2] >= config.ALERT_SCORE > s[1]]
+        drop = [s for s in sets if s[1] >= config.ALERT_SCORE > s[2]]
+        if new or drop:
+            lines += [f"\n\U0001F3AF <b>Score v2</b> <i>({'applied' if config.SCORE_CONFIRM_LIVE else 'shadow - not applied'})</i>"]
+            if new:
+                lines.append(f"  • would have alerted {len(new)} more: " + ", ".join(f"{_n(s[0])} ({s[1]:.0f} -> {s[2]:.0f}, {s[3]}/5 confirmations; {_money(s[0].get('a_pnl') or 0)})" for s in new))
+            if drop:
+                lines.append(f"  • would have dropped {len(drop)}: " + ", ".join(f"{_n(s[0])} ({s[1]:.0f} -> {s[2]:.0f}; {_money(s[0].get('a_pnl') or 0)})" for s in drop))
+    except Exception as exc:
+        print(f"[candidate_report] score v2 line skipped (not fatal): {exc}")
     if not today and not fol:
         return lines
     lines += ["\n\U0001F9EA <b>Candidate rules</b> <i>(background only - nothing changed live)</i>"]
