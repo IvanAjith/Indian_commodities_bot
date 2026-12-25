@@ -651,3 +651,19 @@ CONFIRM_MIN_VWAP_DIST = 0.75       # % - price is at least this far beyond VWAP 
 CONFIRM_MIN_DAY_MOVE = 1.40        # % - the day's move so far, in the trade's direction
 CONFIRM_MIN_RANGE_POS = 0.80       # price sits in the top (call) / bottom (put) fifth of today's range
 CONFIRM_BUILT_ON_UNTIL = "2026-12-16"      # the confirmation score was drawn from trades up to this date; later trades are its real test
+
+# --- BREAKOUT-WITH-ROOM rule (quality.py), decided at the 26 Dec analysis of the 1-24 Dec journal ----------------------------------------------------------------
+# A signal qualifies when: room to the next daily level >= QUALITY_MIN_ROOM_PCT, price already beyond YESTERDAY's high (calls) / low (puts), and it is before
+# LIVE_GATE_LATEST_ENTRY. In-sample 16 trades, 88% reached Target 1; leave-one-day-out (looser room 0.3) +3.9% to +5.1% per trade vs -2.2% for every signal.
+# Every signal is TAGGED with the rule (journal score_parts.quality, both strict and loose room) whatever the switches below say, so it can be reverted or re-tuned.
+QUALITY_RECORD = True               # tag every signal with the rule result (background data; no effect on alerts)
+QUALITY_GATE_LIVE = True            # an entry alert must satisfy the rule (room + beyond yesterday's extreme); a stopped call is paper-traded silently, tag 'quality_gate'
+QUALITY_PROMOTE_LIVE = True         # a Crude/Natgas-mini signal scoring QUALITY_PROMOTE_MIN_SCORE..alert score that satisfies the rule is alerted
+QUALITY_REGIME_ALERT_LIVE = True    # a Crude/Natgas-mini trend-day (index regime) reading that satisfies the rule is alerted (these were silent tests before)
+QUALITY_SYMBOLS = ("CRUDEOILM", "NATGASMINI")   # promotions and regime alerts only here; the rule did not carry to gold/silver (4 trades, 1 reached Target 1)
+QUALITY_MIN_ROOM_PCT = 0.4          # live: room to the next level (the old room gate is 0.4 too)
+QUALITY_LOOSE_ROOM_PCT = 0.3        # background variant: what the rule would say with 0.3 (26 trades, +7.5% in-sample vs 16, +8.7% at 0.4)
+QUALITY_MIN_BEYOND_PCT = 0.0        # price must be at or beyond yesterday's high/low (in the trade's direction)
+QUALITY_PROMOTE_MIN_SCORE = 60.0    # a promoted signal must still score this much
+QUALITY_REGIME_SCORE = 70.0         # the score label an alert from a regime reading carries (it has no score of its own)
+QUALITY_BUILT_ON_UNTIL = "2026-12-24"   # the rule was drawn from trades up to this date; later trades are its real test

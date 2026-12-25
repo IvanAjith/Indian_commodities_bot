@@ -31,6 +31,7 @@ from telegram_notifier import (
 )
 import backtest as bt
 import confirm
+import quality
 import gates
 import livegates
 import intraday
@@ -510,7 +511,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             return "already alerted today"
         return None
 
-    regime = {"last_check": 0.0, "opened": {}, "readings": 0, "failed_checks": 0, "warned": False}   # opened: {(index, direction): silent trades today}
+    regime = {"last_check": 0.0, "opened": {}, "readings": 0, "failed_checks": 0, "warned": False, "latest": {}}   # opened: {(index, direction): silent trades today}
 
     def _regime_check():
         """Silent intraday INDEX regime test (see config 'Silent intraday INDEX regime test'): log the regime of each commodity every few
@@ -552,6 +553,7 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 os.makedirs(config.JOURNAL_DIR, exist_ok=True)
                 with open(os.path.join(config.JOURNAL_DIR, f"regime-{today.isoformat()}.jsonl"), "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                regime["latest"][idx] = {"state": st_i, "ctx": ctx_i, "change": change, "ts": time.time()}     # the quality rule may alert on it (see _quality_candidates)
                 if st_i == "NEUTRAL":
                     continue
                 if config.NO_ALERTS_AFTER and dt.datetime.now().strftime("%H:%M") >= config.NO_ALERTS_AFTER:
@@ -562,7 +564,8 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 if sum(n for (sym, _), n in regime["opened"].items() if sym == idx) >= config.REGIME_MAX_TRADES_PER_INDEX:
                     continue
                 real = screen_symbol(snap_i)
-                fake = dataclasses.replace(real, bias=st_i, score=0.0,
+                q_reg = quality.evaluate(st_i == "BULLISH", ctx_i, real.trend, dt.datetime.now().strftime("%H:%M")) if config.QUALITY_RECORD else {}
+                fake = dataclasses.replace(real, bias=st_i, score=0.0, parts=dict(real.parts or {}, quality=q_reg),
                                            trigger_reasons=[f"intraday regime {st_i.lower()}: 15-min EMA9 {'above' if ctx_i['ema_up_15m'] else 'below'} EMA20, "
                                                             f"price {'above' if ctx_i.get('above_vwap') else 'below'} VWAP, day {change:+.2f}%"])
                 idea_r = build_trade_idea(snap_i, fake)
@@ -618,6 +621,46 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
         except Exception as exc:
             print(f"[monitor] confirmation score skipped for {getattr(r, 'symbol', '?')} (not fatal): {exc}")
             return 0.0
+
+    def _quality(r):
+        """BREAKOUT-WITH-ROOM rule (quality.py) for a signal: records it in r.parts["quality"] (so it reaches the journal) and returns it. Never raises."""
+        try:
+            if r.bias not in ("BULLISH", "BEARISH"):
+                return None
+            if isinstance(r.parts.get("quality"), dict) and r.parts["quality"].get("known"):
+                return r.parts["quality"]
+            ev = quality.evaluate(r.bias == "BULLISH", _intraday_context(r.symbol), r.trend, dt.datetime.now().strftime("%H:%M"))
+            r.parts["quality"] = ev
+            return ev
+        except Exception as exc:
+            print(f"[monitor] quality rule skipped for {getattr(r, 'symbol', '?')} (not fatal): {exc}")
+            return None
+
+    def _quality_candidates(now):
+        """Trend-day (index regime) readings that satisfy the breakout-with-room rule become real alert candidates (they were silent tests before). The same alert loop
+        then applies every other check (live gates, liquidity, budget, one-alert rules). Crude/Natgas minis only. Never raises."""
+        out = []
+        if not (config.QUALITY_REGIME_ALERT_LIVE and config.QUALITY_RECORD):
+            return out
+        try:
+            for idx, rd in list(regime["latest"].items()):
+                if idx not in config.QUALITY_SYMBOLS or idx in state["dormant"] or rd["state"] == "NEUTRAL":
+                    continue
+                if time.time() - rd["ts"] > max(3 * config.REGIME_CHECK_SECONDS, 600):
+                    continue                                   # a stale reading must not alert
+                snap_i = snap_by_symbol.get(idx)
+                if snap_i is None:
+                    continue
+                real = screen_symbol(snap_i)
+                ev = quality.evaluate(rd["state"] == "BULLISH", rd["ctx"], real.trend, now.strftime("%H:%M"))
+                if not ev["passes"]:
+                    continue
+                reason = f"intraday trend day ({rd['state'].lower()}, day {rd['change']:+.2f}%): " + quality.why(ev, rd["state"] == "BULLISH")
+                out.append(dataclasses.replace(real, bias=rd["state"], score=config.QUALITY_REGIME_SCORE, trigger_reasons=[reason],
+                                               parts=dict(real.parts or {}, quality=ev, source="regime_quality")))
+        except Exception as exc:
+            print(f"[monitor] quality candidates skipped (not fatal): {exc}")
+        return out
 
     def _against_day_move(r) -> bool:
         """True if the stock/index is moving AGAINST this trade today by more than BLOCK_AGAINST_DAY_MOVE_PCT (a call while it is
@@ -1313,6 +1356,9 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
             intraday_calls = _intraday_candidates(snapshots, ranked, snap_by_symbol, now)
             if intraday_calls:
                 ranked = sorted(ranked + intraday_calls, key=lambda r: r.score, reverse=True)
+            quality_calls = _quality_candidates(now)
+            if quality_calls:
+                ranked = sorted(ranked + quality_calls, key=lambda r: r.score, reverse=True)
 
             # Lighter-weight heads-up alerts for setups building but not yet
             # strong enough to be a full buy signal (see screener.watchlist_candidates).
@@ -1397,7 +1443,14 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                           f"{'' if config.SCORE_CONFIRM_LIVE else ' (shadow: not applied)'}.")
                 if config.SCORE_CONFIRM_LIVE and bonus_r:
                     r.score = round(r.score + bonus_r, 1)                      # the alert decision (and the alert text) use score v2; score_v1 stays in the journal
-                if r.score < (config.INTRADAY_ALERT_SCORE if _is_intraday(r) else config.ALERT_SCORE) or after_cutoff:
+                q_r = _quality(r) if config.QUALITY_RECORD else None
+                bar_r = config.INTRADAY_ALERT_SCORE if _is_intraday(r) else config.ALERT_SCORE
+                promoted = bool(config.QUALITY_PROMOTE_LIVE and q_r and q_r.get("passes") and config.QUALITY_PROMOTE_MIN_SCORE <= r.score < bar_r
+                                and r.symbol in config.QUALITY_SYMBOLS and not r.parts.get("source"))
+                if promoted:
+                    r.parts["promoted"] = True
+                    print(f"[monitor] {now:%H:%M} - breakout-with-room rule lifts {r.symbol} (score {r.score:.1f}, under the {bar_r:g} bar) to an alert candidate.")
+                if (r.score < bar_r and not promoted) or after_cutoff:
                     _track_silently(r)            # below the alert score, or too late in the day: no alert,
                     continue                      # paper-traded quietly for the journal only
                 if (not _is_intraday(r)) and _against_day_move(r):      # (an intraday call IS a move with the market right now: it has its own checks)
@@ -1475,6 +1528,13 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 if _is_intraday(r):
                     idea.context["strategy"] = "intraday_momentum"      # labelled in the alert, tagged in the journal
                     idea.win_probability = 0.0                           # the daily-score "estimate" does not apply to it
+                if r.parts.get("source") == "regime_quality" or r.parts.get("promoted"):
+                    idea.context["variant"] = "quality_regime" if r.parts.get("source") == "regime_quality" else "quality_promoted"
+                    idea.win_probability = 0.0                           # no daily-score estimate: it qualified by the breakout-with-room rule, not by the score
+                    try:
+                        idea.reasons = list(idea.reasons or []) + [quality.why(r.parts["quality"], r.bias == "BULLISH")]
+                    except Exception:
+                        pass
                 live_codes = livegates.blocks(idea.context, idea.symbol, "intraday" if _is_intraday(r) else "daily_trend", now.strftime("%H:%M"))
                 if live_codes:                    # a LIVE gate (livegates.py): no alert; tracked silently and tagged so the weekly review can judge the gate
                     tag = (r.symbol, "live gate", today.isoformat(), ",".join(live_codes), now.strftime("%H"))

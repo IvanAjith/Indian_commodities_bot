@@ -16,6 +16,7 @@ import candidate
 import confirm
 import config
 import livegates
+import quality
 
 
 def _load(path):
@@ -182,6 +183,49 @@ def v2_lines(rows):
     return lines
 
 
+def quality_sets(rows):
+    """(row, strict, loose) per distinct mini-size signal of the energy contracts with a known picture (gold/silver are not covered by the rule). strict = the live rule
+    (room >= QUALITY_MIN_ROOM_PCT); loose = the background variant (QUALITY_LOOSE_ROOM_PCT)."""
+    import learning
+    tidy, _, _ = learning.tidy_silent(list(rows))
+    out = []
+    for r in tidy:
+        if r.get("symbol") not in ("CRUDEOILM", "NATGASMINI", "CRUDEOIL", "NATURALGAS"):
+            continue
+        strict = quality.row_q(r)
+        if strict is None:
+            continue
+        out.append((r, strict, quality.row_q(r, loose=True)))
+    return out
+
+
+def quality_lines(rows):
+    """The breakout-with-room rule (quality.py): how signals that pass it did against those that fail, before/after the date it was drawn from, and what it actually alerted."""
+    sets = quality_sets(rows)
+    if not sets:
+        return ["- no signal with a complete 15-minute picture yet"]
+    cut = config.QUALITY_BUILT_ON_UNTIL
+    lines = []
+    for label, part in (("up to " + cut + " (the rule was drawn from these - flattering)", [x for x in sets if x[0].get("date", "") <= cut]),
+                        ("AFTER " + cut + " (the real test)", [x for x in sets if x[0].get("date", "") > cut])):
+        lines.append(f"- **{label}**")
+        lines.append(f"  - passes the rule (room >= {config.QUALITY_MIN_ROOM_PCT:g}%): {_cell([x[0] for x in part if x[1]])}")
+        lines.append(f"  - passes with the looser room (>= {config.QUALITY_LOOSE_ROOM_PCT:g}%): {_cell([x[0] for x in part if x[2]])}")
+        lines.append(f"  - fails even the looser rule: {_cell([x[0] for x in part if not x[2]])}")
+    live = [r for r in rows if r.get("alerted") and r.get("date", "") > cut]
+    src = {"quality_regime": "trend-day reading that passed the rule", "quality_promoted": "scored 60-70 and passed the rule"}
+    lines.append("- **alerts since the rule went live**")
+    lines.append(f"  - all alerts: {_cell(live)}")
+    for v, name in src.items():
+        part = [r for r in live if r.get("variant") == v]
+        if part:
+            lines.append(f"  - from the rule ({name}): {_cell(part)}")
+    stopped = [r for r in rows if "quality_gate" in (r.get("live_block") or [])]
+    if stopped:
+        lines.append(f"  - alerts the rule stopped (tracked silently; a negative P&L means it saved that much): {_cell(stopped)}")
+    return lines
+
+
 def live_gate_lines(rows):
     """What the LIVE gates stopped (silent, tagged `live_block`): the money and Target-1 hits we avoided. A negative P&L here means the gates helped."""
     blocked = [r for r in rows if r.get("live_block")]
@@ -205,6 +249,7 @@ def live_gate_lines(rows):
 def full_lines(rows, follow):
     out = [f"Candidate rules {config.CANDIDATE_VERSION} - running in the background, nothing here was applied to the live alerts."]
     out += ["", "### Live gates (in force since 14 Dec): what they stopped"] + live_gate_lines(rows)
+    out += ["", f"### Breakout-with-room rule (quality.py) - {'LIVE' if config.QUALITY_GATE_LIVE or config.QUALITY_PROMOTE_LIVE or config.QUALITY_REGIME_ALERT_LIVE else 'background only'}"] + quality_lines(rows)
     out += ["", f"### Score v2 (confirmation bonus) - {'LIVE' if config.SCORE_CONFIRM_LIVE else 'shadow, not applied'}"] + v2_lines(rows)
     out += ["", "### Live vs candidate (alerted calls; the candidate rules are the older background test)"] + live_vs_candidate(rows)
     out += ["", "### Does the pattern hold on every signal, alerted or silent?"] + pattern_check(rows)
@@ -235,6 +280,20 @@ def day_lines(rows, day, follow):
                 lines.append(f"  • would have dropped {len(drop)}: " + ", ".join(f"{_n(s[0])} ({s[1]:.0f} -> {s[2]:.0f}; {_money(s[0].get('a_pnl') or 0)})" for s in drop))
     except Exception as exc:
         print(f"[candidate_report] score v2 line skipped (not fatal): {exc}")
+    try:
+        qs = [x for x in quality_sets([r for r in rows if r.get("date") == day]) if x[1]]
+        qa = [r for r in rows if r.get("date") == day and r.get("alerted") and r.get("variant") in ("quality_regime", "quality_promoted")]
+        qstop = [r for r in rows if r.get("date") == day and "quality_gate" in (r.get("live_block") or [])]
+        if qs or qa or qstop:
+            lines += ["\n\U0001F4C8 <b>Breakout-with-room rule</b>"]
+            if qs:
+                lines.append(f"  • {len(qs)} signal(s) passed it today: {sum(1 for x in qs if x[0].get('t1_reached'))} reached Target 1, {_money(sum(x[0].get('a_pnl') or 0 for x in qs))}")
+            if qa:
+                lines.append(f"  • alerts it created: {len(qa)} ({sum(1 for r in qa if r.get('t1_reached'))} reached Target 1, {_money(_pnl(qa))})")
+            if qstop:
+                lines.append(f"  • alerts it stopped: {len(qstop)} ({sum(1 for r in qstop if r.get('t1_reached'))} would have reached Target 1, {_money(_pnl(qstop))})")
+    except Exception as exc:
+        print(f"[candidate_report] quality line skipped (not fatal): {exc}")
     if not today and not fol:
         return lines
     lines += ["\n\U0001F9EA <b>Candidate rules</b> <i>(background only - nothing changed live)</i>"]

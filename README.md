@@ -346,3 +346,15 @@ The daily-trend score (momentum 40%, volume 20%, open interest 30%, IV 10%) did 
 
 - **Shadow by default:** `SCORE_CONFIRM_LIVE = False`. The bonus is recorded in `score_parts` (`score_v1`, `score_v2`, `confirm`, `confirm_flags`) and the day report says which silent calls it would have lifted to the alert score.
 - **Go live:** set `SCORE_CONFIRM_LIVE = True`. Judge it at the Friday meeting on trades after `CONFIRM_BUILT_ON_UNTIL`.
+
+## Breakout-with-room rule (quality.py)
+
+Decided at the 26 Dec analysis of the 1-24 Dec journal (140 Crude/Natgas trades, every signal paper-traded on the same plan). A signal qualifies when **all** hold: at least `QUALITY_MIN_ROOM_PCT` (0.4%) room to the next daily level in the trade's direction, price already **beyond yesterday's high (calls) / low (puts)**, and it is before the 19:00 cut-off. Taking every signal lost -2.2% per trade; the rule picked 26 trades (room 0.3) with 77% reaching Target 1 (+7.5%, in-sample) and, scored leave-one-day-out, +3.9% to +5.1% per trade. Plan on +2% to +4% per trade, not the in-sample figure.
+
+Live from the next session (each has its own switch in `config.py`):
+- `QUALITY_GATE_LIVE` - an entry alert must satisfy the rule; a failing call is paper-traded silently and tagged `quality_gate`.
+- `QUALITY_PROMOTE_LIVE` - a Crude/Natgas-mini signal scoring 60-70 that satisfies the rule is alerted.
+- `QUALITY_REGIME_ALERT_LIVE` - a Crude/Natgas-mini trend-day (index regime) reading that satisfies the rule is alerted (journal variant `quality_regime`; they were silent tests before).
+- Gold/silver are left out of the promotions: the rule did not carry there (4 trades).
+
+Background data (kept whatever the switches say, so it can be reverted or re-tuned): every signal is tagged `score_parts.quality` = `{known, passes (strict room), passes_loose (room >= 0.3), fails, room_pct, beyond_pct, before_cutoff}`. `candidate_report` / the weekly review compare pass vs fail, strict vs loose, and what the rule alerted or stopped, split at `QUALITY_BUILT_ON_UNTIL` (trades before it were used to draw the rule). To revert: set the three switches to `False`.
