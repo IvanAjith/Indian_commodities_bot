@@ -1466,6 +1466,9 @@ def run_monitor(provider, use_paper: bool = False, max_cycles: int = None, sessi
                 if config.MAX_ALERTS_PER_DAY and state["alerts_sent_today"] + len(new_ideas) >= config.MAX_ALERTS_PER_DAY:
                     continue
                 option_type = "CE" if r.bias == "BULLISH" else "PE"
+                if any(i.symbol == r.symbol for i in new_ideas):
+                    continue                      # one alert per name per scan: two routes (daily-trend + trend-day) can rank the same name in one scan, and the
+                                                  # first one is not a paper position yet, so the open-position check below cannot see it (28 Dec 2026 Natgas twin alert)
                 blocked = _alert_block_reason(r.symbol, r.score)
                 if blocked:
                     tag = (r.symbol, blocked, today.isoformat())
