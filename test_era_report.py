@@ -12,8 +12,8 @@ def test_twin_alert_counted_once_and_periods():
             row("2026-12-24", "16:00", -900, False)]                                                 # before the package: only in all-history
     text = "\n".join(era_report.package_lines(rows, "2026-12-29"))
     assert "Package era from Mon 28 Dec 2026" in text
-    assert "Package      +₹300" in text and "50% (1/2)" in text            # 500 - 200, two trades, one reached T1
-    assert "Today        -₹200" in text
+    assert "+₹300" in text and "50% (1/2)" in text            # 500 - 200, two trades, one reached T1
+    assert "-₹200" in text and "0% (0/1)" in text
     assert "success 33% (1/3)" in text                                     # all history incl. 24 Dec
 
 
