@@ -286,6 +286,11 @@ def render(week_rows, all_rows, period: str) -> str:
     else:
         L.append("- No change suggested yet - not enough evidence, or no clear difference.")
     L.append("")
+    try:                                                    # day by day + week / MTD / YTD, new package vs old logic vs real (weekly_stats.py)
+        import weekly_stats
+        L += ["", "---", "", weekly_stats.report_md(all_rows).replace("\n# ", "\n## ", 1).replace("# Weekly figures", "## Weekly figures", 1), ""]
+    except Exception as exc:
+        L.append(f"_(day-by-day figures skipped: {exc})_")
     return "\n".join(L)
 
 
@@ -315,6 +320,14 @@ def digest(week_rows, all_rows, period: str) -> str:
         names = ", ".join(f"{r['symbol']}" for r in mw["won"][:6])
         lines.append(f"Silent trades that reached Target 1 (not alerted): {len(mw['won'])} of {len(mw['won']) + len(mw['rest'])} - {names}. "
                      f"See the report for what they had in common.")
+    try:                                                    # Today / WTD / MTD / since-the-package table, as at the week's last day
+        import era_report
+        last_day = max((r["date"] for r in all_rows), default=None)
+        era = era_report.package_lines(all_rows, last_day) if last_day else []
+        if era:
+            lines += ["", "\n".join(era)]
+    except Exception:
+        pass
     if oa["n"] < 30:
         lines.append(f"<i>Only {oa['n']} trades so far - hints, not conclusions.</i>")
     if a_all["suggestions"]:

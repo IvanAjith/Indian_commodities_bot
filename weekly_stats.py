@@ -124,14 +124,32 @@ def by_day(rs):
     return d
 
 
+def tidy(raw):
+    rows, _, _ = learning.tidy_silent(raw)
+    return [r for r in rows if r.get("symbol") in ENERGY and not r.get("scaled_from_full_size") and r.get("a_capital")]
+
+
+def report_md(raw_rows, through=None):
+    """The full markdown report from journal rows already in memory (used by weekly_review for the journal/weekly file)."""
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _print_report(tidy(raw_rows), through)
+    return buf.getvalue()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--journal-dir", required=True)
     ap.add_argument("--through", default=None, help="last date to include (default: last date in the journal)")
     a = ap.parse_args()
-    rows = load(os.path.join(a.journal_dir, "trades.jsonl"))
+    _print_report(load(os.path.join(a.journal_dir, "trades.jsonl")), a.through)
+
+
+def _print_report(rows, through=None):
     days = sorted({r["date"] for r in rows})
-    last = a.through or days[-1]
+    last = through or days[-1]
     days = [d for d in days if d <= last]
     new, old, real = (by_day(f(rows)) for f in (series_new, series_old, series_real))
     print(f"# Weekly figures through {last} - energy only, mini size, before charges\n")

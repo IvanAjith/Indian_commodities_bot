@@ -667,3 +667,8 @@ QUALITY_MIN_BEYOND_PCT = 0.0        # price must be at or beyond yesterday's hig
 QUALITY_PROMOTE_MIN_SCORE = 60.0    # a promoted signal must still score this much
 QUALITY_REGIME_SCORE = 70.0         # the score label an alert from a regime reading carries (it has no score of its own)
 QUALITY_BUILT_ON_UNTIL = "2026-12-24"   # the rule was drawn from trades up to this date; later trades are its real test
+
+# Package era (reports only - changes nothing live): the day report and weekly review show results "since the package" from this date.
+# 28 Dec 2026 = the first session with the live gates + breakout-with-room rule together.
+PACKAGE_ERA_FROM = "2026-12-28"
+PACKAGE_ERA_NAME = "package"

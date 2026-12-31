@@ -427,6 +427,13 @@ def combined_report(rows, day: str, summary_text: str = "", nightly_note: str = 
     if summary_text.strip():
         parts.append(summary_text.strip())
     parts.append(daily_report(rows, day, final=True, follow=follow))
+    try:                                                    # Today / WTD / MTD / since-the-package table (era_report.py), same layout as the stocks bot
+        import era_report
+        era = era_report.package_lines(rows, day)
+        if era:
+            parts.append("\n".join(era))
+    except Exception as exc:
+        print(f"[learning] package era lines skipped (not fatal): {exc}")
     try:                                                    # background candidate rules: a few lines, never changes anything live
         import candidate_report
         extra = candidate_report.day_lines(rows, day, follow or [])
