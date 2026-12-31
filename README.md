@@ -358,3 +358,6 @@ Live from the next session (each has its own switch in `config.py`):
 - Gold/silver are left out of the promotions: the rule did not carry there (4 trades).
 
 Background data (kept whatever the switches say, so it can be reverted or re-tuned): every signal is tagged `score_parts.quality` = `{known, passes (strict room), passes_loose (room >= 0.3), fails, room_pct, beyond_pct, before_cutoff}`. `candidate_report` / the weekly review compare pass vs fail, strict vs loose, and what the rule alerted or stopped, split at `QUALITY_BUILT_ON_UNTIL` (trades before it were used to draw the rule). To revert: set the three switches to `False`.
+
+## Weekly meeting figures (weekly_stats.py)
+`python weekly_stats.py --journal-dir <dir with trades.jsonl> [--through YYYY-MM-DD]` prints, for energy (Crude + Natgas minis, each signal once, before charges): day-by-day trades, T1 %, invested, returned, P&L and cumulative P&L for the new package; the same day by day for the old logic and for the real alerts; and week / month-to-date / year-to-date tables with T1 rate, average return per trade, average win and loss, average peak move and average worst dip. Replayed periods are labelled - only live days are a real test. Year-to-date resets on 1 Jan.
