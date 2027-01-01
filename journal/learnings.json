@@ -1,47 +1,41 @@
 {
-  "generated": "2026-12-26",
-  "trades": 213,
+  "generated": "2027-01-02",
+  "trades": 262,
   "suggestions": [
     {
       "type": "avoid",
-      "factor": "late_entry",
-      "evidence": "38 trades with 'entered late in the day with little time left' won 32% vs 47% without (175 trades)",
-      "action": "Stop new entries about 50 minutes before the last-alert time."
-    },
-    {
-      "type": "avoid",
       "factor": "near_threshold",
-      "evidence": "180 trades with 'the score only just passed the threshold' won 42% vs 58% without (33 trades)",
+      "evidence": "224 trades with 'the score only just passed the threshold' won 40% vs 61% without (38 trades)",
       "action": "Consider a higher minimum score."
     },
     {
-      "type": "favour",
-      "factor": "intraday_agrees",
-      "evidence": "195 trades with 'the stock's 15-minute trend agreed with the trade at entry' won 46% vs 28% without (18 trades)",
-      "action": "Consider favouring (or requiring) this: e.g. a score bonus or a filter - needs your approval."
+      "type": "avoid",
+      "factor": "quick_stop",
+      "evidence": "6 trades with 'the stop was hit within minutes of entry' won 0% vs 44% without (256 trades)",
+      "action": "Entry may have been at a spike; look at waiting for confirmation."
     },
     {
       "type": "weak group",
       "factor": "Entry time: 30-90 min",
-      "evidence": "20 trades, win rate 25% (overall 45%), average -₹2,772 per trade",
+      "evidence": "28 trades, win rate 25% (overall 43%), average -₹1,901 per trade",
       "action": "Consider skipping or tightening signals in this group (Entry time: 30-90 min)."
     },
     {
       "type": "strong group",
       "factor": "Entry time: 90-180 min",
-      "evidence": "34 trades, win rate 65% (overall 45%), average +₹1,432 per trade",
+      "evidence": "38 trades, win rate 61% (overall 43%), average +₹1,199 per trade",
       "action": "This group does well (Entry time: 90-180 min) - consider favouring it (e.g. a higher score floor if it is a score band)."
     },
     {
       "type": "weak group",
       "factor": "Commodity: GOLDM",
-      "evidence": "13 trades, win rate 23% (overall 45%), average -₹5,066 per trade",
+      "evidence": "19 trades, win rate 26% (overall 43%), average -₹3,881 per trade",
       "action": "Consider skipping or tightening signals in this group (Commodity: GOLDM)."
     },
     {
       "type": "strong group",
       "factor": "Commodity: NATURALGAS",
-      "evidence": "10 trades, win rate 60% (overall 45%), average +₹3,200 per trade",
+      "evidence": "12 trades, win rate 58% (overall 43%), average +₹3,075 per trade",
       "action": "This group does well (Commodity: NATURALGAS) - consider favouring it (e.g. a higher score floor if it is a score band)."
     }
   ]
