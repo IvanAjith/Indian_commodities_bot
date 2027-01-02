@@ -452,6 +452,12 @@ def main():
     except Exception as exc:
         print(f"[rule_lab] could not save the tuning ideas ({exc})")
 
+    try:                                               # the iPhone widget's small data file (widget_feed.py), refreshed at every session end
+        import widget_feed
+        widget_feed.write(args.journal_dir)
+    except Exception as exc:
+        print(f"[rule_lab] could not write widget.json ({exc}); not fatal")
+
     notes = {"nightly": ""}
 
     def send_learning():
